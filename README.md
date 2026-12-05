@@ -1,6 +1,8 @@
 # Cookie & Security Auditor (Browser Extension)
 
-Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaudit keamanan cookie, `localStorage`/`sessionStorage`, header HTTP, serta membersihkan cookie otomatis pada browser berbasis Chromium (Google Chrome, Microsoft Edge, Brave).
+Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaudit keamanan cookie, `localStorage`/`sessionStorage`, header HTTP, ekstensi terpasang, serta Protection Mode pada browser berbasis Chromium (Microsoft Edge, Google Chrome, Brave).
+
+> **Pasang Resmi di Microsoft Edge Add-ons:** [Cookie & Security Auditor — Edge Add-ons Store](https://microsoftedge.microsoft.com/addons/detail/mhlkoeoacfjffoddgdckdbjhcnobiiai)
 
 ## Tampilan
 
@@ -25,9 +27,10 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
 - **Proteksi & Preferensi**:
   - **Protection Policy**: pilihan mode **Balanced**, **Strict**, dan **Custom**.
   - **Deteksi Link Phishing & Domain Berbahaya**: mendeteksi domain Punycode (`xn--`), spoofing `@`, tiruan brand, dan custom blocklist, lalu menampilkan halaman peringatan lokal dengan opsi kembali aman atau lanjutkan untuk sesi tersebut.
-  - **Smart Auto-Clean Cookie**: menghapus cookie saat tab ditutup/berpindah navigasi hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali domain di Whitelist).
+  - **Network Tracker Blocker (DNR)**: memblokir request ke domain pelacak pihak ketiga dan custom blocklist langsung di level jaringan melalui `declarativeNetRequest` (dikecualikan untuk domain Whitelist).
+  - **Smart Auto-Clean Cookie**: menghapus cookie saat tab ditutup hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali domain di Whitelist).
   - **Badge Indikator 4-Level**: Hijau (`OK`), Kuning (`!` risiko rendah), Oranye (`!` risiko tinggi), Merah (`!!` ancaman kritis).
-  - **Whitelist & Blocklist Domain**: kelola domain tepercaya dan domain yang ingin diblokir.
+  - **Whitelist, Blocklist & Backup Config**: kelola domain tepercaya/blokir serta **Export / Import Config JSON**.
   - Toggle **Bahasa (ID / EN)** dan **Tema (Terang / Gelap)**.
 - **Security Events**:
   - Riwayat lokal aktivitas proteksi (blokir phishing, pembersihan Auto-Clean) tanpa menyimpan nilai cookie/token, lengkap dengan **Export Events JSON**.

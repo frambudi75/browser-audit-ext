@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   autoCleanEnabled: false,
   badgeAlertEnabled: true,
   phishingGuardEnabled: true,
+  networkBlockerEnabled: false,
   whitelistDomains: [],
   customBlocklist: []
 };
@@ -34,12 +35,58 @@ async function getSettings() {
       autoCleanEnabled: Boolean(res.autoCleanEnabled),
       badgeAlertEnabled: Boolean(res.badgeAlertEnabled),
       phishingGuardEnabled: Boolean(res.phishingGuardEnabled),
+      networkBlockerEnabled: Boolean(res.networkBlockerEnabled),
       whitelistDomains: Array.isArray(res.whitelistDomains) ? res.whitelistDomains : [],
       customBlocklist: Array.isArray(res.customBlocklist) ? res.customBlocklist : []
     };
   } catch (_) {
     return { ...DEFAULT_SETTINGS };
   }
+}
+
+async function syncNetworkRules() {
+  if (!chrome.declarativeNetRequest) return;
+  const settings = await getSettings();
+  try {
+    await chrome.declarativeNetRequest.updateEnabledRulesets(
+      settings.networkBlockerEnabled
+        ? { enableRulesetIds: ["tracker_ruleset"] }
+        : { disableRulesetIds: ["tracker_ruleset"] }
+    );
+
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = existing.map((r) => r.id);
+    const addRules = [];
+    let nextId = 1000;
+
+    // Allow rules on whitelisted initiator domains so tracker blocking won't break whitelisted sites.
+    if (settings.networkBlockerEnabled && settings.whitelistDomains.length > 0) {
+      addRules.push({
+        id: nextId++,
+        priority: 10,
+        action: { type: "allow" },
+        condition: {
+          initiatorDomains: settings.whitelistDomains
+        }
+      });
+    }
+
+    for (const dom of settings.customBlocklist.slice(0, 100)) {
+      const clean = String(dom || "").trim().toLowerCase().replace(/^\.+/, "");
+      if (!clean) continue;
+      addRules.push({
+        id: nextId++,
+        priority: 5,
+        action: { type: "block" },
+        condition: {
+          urlFilter: `||${clean}^`,
+          resourceTypes: ["script", "xmlhttprequest", "image", "sub_frame", "ping"]
+        }
+      });
+    }
+
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
+  } catch (_) {}
 }
 
 async function logSecurityEvent(level, type, domain, message) {
@@ -355,6 +402,14 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await runSmartAutoCleanForUrl(closedUrl, tabId);
 });
 
+chrome.runtime.onInstalled.addListener(() => {
+  syncNetworkRules();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  syncNetworkRules();
+});
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message) return;
 
@@ -368,6 +423,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       .then((tab) => updateBadgeForTab(tab.id, tab.url))
       .then((result) => sendResponse({ ok: true, result }))
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "SYNC_NETWORK_RULES") {
+    syncNetworkRules().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
   }
 

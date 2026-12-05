@@ -28,12 +28,14 @@ jobs:
       - name: Run unit tests
         run: node --test tests/threat.test.js
 
-      - name: Validate manifest.json
+      - name: Validate manifest.json and rules
         run: |
           node -e '
             const fs = require("fs");
             const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
             if (m.manifest_version !== 3) throw new Error("Expected Manifest V3");
             if (!m.name || !m.version) throw new Error("Missing name or version");
-            console.log("Manifest V3 valid:", m.name, m.version);
+            const rules = JSON.parse(fs.readFileSync("rules/trackers.json", "utf8"));
+            if (!Array.isArray(rules) || rules.length === 0) throw new Error("Invalid trackers ruleset");
+            console.log("Manifest V3 valid:", m.name, m.version, "Rules:", rules.length);
           '

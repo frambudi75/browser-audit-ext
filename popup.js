@@ -87,6 +87,8 @@ const I18N = {
     descPolicy: "Balanced: seimbang. Strict: Auto-Clean aktif + deteksi phishing ketat. Custom: atur manual.",
     titlePhishing: "Deteksi Link Phishing & Domain Berbahaya",
     descPhishing: "Peringatkan saat membuka domain Punycode (xn--), spoofing @, tiruan brand, atau blocklist.",
+    titleNetwork: "Blokir Tracker Jaringan (DNR)",
+    descNetwork: "Blokir request ke domain pelacak pihak ketiga secara langsung (dikecualikan untuk Whitelist).",
     titleAutoClean: "Smart Auto-Clean Cookie",
     descAutoClean: "Menghapus cookie saat tab ditutup/pindah hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali Whitelist).",
     titleBadge: "Badge Indikator 4-Level",
@@ -100,6 +102,9 @@ const I18N = {
     block: "Blokir",
     clearEvents: "Bersihkan Log",
     exportEvents: "Export Events JSON",
+    hdrConfigBackup: "Backup & Restore Pengaturan",
+    exportConfig: "Export Config JSON",
+    importConfig: "Import Config JSON",
     on: "Aktif",
     off: "Mati",
     themeLight: "Terang",
@@ -141,6 +146,8 @@ const I18N = {
     descPolicy: "Balanced: standard protection. Strict: Auto-Clean on + strict phishing rules. Custom: manual toggles.",
     titlePhishing: "Phishing & Malicious Domain Detection",
     descPhishing: "Warn on Punycode (xn--), '@' authority spoofing, brand impersonation, or blocklist matches.",
+    titleNetwork: "Network Tracker Blocker (DNR)",
+    descNetwork: "Block requests to third-party tracking domains at the network layer (Whitelisted sites exempted).",
     titleAutoClean: "Smart Auto-Clean Cookies",
     descAutoClean: "Removes cookies on tab close/navigation only when no other open subdomain tab shares them (except Whitelist).",
     titleBadge: "4-Level Indicator Badge",
@@ -154,6 +161,9 @@ const I18N = {
     block: "Block",
     clearEvents: "Clear Log",
     exportEvents: "Export Events JSON",
+    hdrConfigBackup: "Backup & Restore Settings",
+    exportConfig: "Export Config JSON",
+    importConfig: "Import Config JSON",
     on: "On",
     off: "Off",
     themeLight: "Light",
@@ -952,6 +962,7 @@ async function loadProtectionSettings() {
     autoCleanEnabled: false,
     badgeAlertEnabled: true,
     phishingGuardEnabled: true,
+    networkBlockerEnabled: false,
     whitelistDomains: [],
     customBlocklist: []
   };
@@ -961,6 +972,7 @@ async function loadProtectionSettings() {
     autoCleanEnabled: Boolean(res.autoCleanEnabled),
     badgeAlertEnabled: Boolean(res.badgeAlertEnabled),
     phishingGuardEnabled: Boolean(res.phishingGuardEnabled),
+    networkBlockerEnabled: Boolean(res.networkBlockerEnabled),
     whitelistDomains: Array.isArray(res.whitelistDomains) ? res.whitelistDomains : [],
     customBlocklist: Array.isArray(res.customBlocklist) ? res.customBlocklist : []
   };
@@ -970,6 +982,9 @@ async function loadProtectionSettings() {
 
   $("togglePhishing").checked = protectionSettings.phishingGuardEnabled;
   $("labelPhishing").textContent = protectionSettings.phishingGuardEnabled ? t.on : t.off;
+
+  $("toggleNetworkBlocker").checked = protectionSettings.networkBlockerEnabled;
+  $("labelNetworkBlocker").textContent = protectionSettings.networkBlockerEnabled ? t.on : t.off;
 
   $("toggleAutoClean").checked = protectionSettings.autoCleanEnabled;
   $("labelAutoClean").textContent = protectionSettings.autoCleanEnabled ? t.on : t.off;
@@ -1020,6 +1035,7 @@ function renderDomainList(container, countEl, domains, storageKey, emptyMsg) {
     delBtn.addEventListener("click", async () => {
       protectionSettings[storageKey] = protectionSettings[storageKey].filter((d) => d !== domain);
       await chrome.storage.local.set({ [storageKey]: protectionSettings[storageKey] });
+      chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
       await loadProtectionSettings();
       setStatus(`"${domain}" removed.`);
     });
@@ -1042,6 +1058,7 @@ async function addDomainToList(raw, storageKey) {
     list.push(clean);
     list.sort();
     await chrome.storage.local.set({ [storageKey]: list });
+    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
     await loadProtectionSettings();
     setStatus(`"${clean}" added.`);
   } else {
@@ -1145,6 +1162,8 @@ function applyLanguage(lang) {
   $("descPolicy").textContent = t.descPolicy;
   $("titlePhishing").textContent = t.titlePhishing;
   $("descPhishing").textContent = t.descPhishing;
+  $("titleNetwork").textContent = t.titleNetwork;
+  $("descNetwork").textContent = t.descNetwork;
   $("titleAutoClean").textContent = t.titleAutoClean;
   $("descAutoClean").textContent = t.descAutoClean;
   $("titleBadge").textContent = t.titleBadge;
@@ -1158,6 +1177,9 @@ function applyLanguage(lang) {
   $("btnAddBlocklist").textContent = t.block;
   $("btnClearEvents").textContent = t.clearEvents;
   $("btnExportEvents").textContent = t.exportEvents;
+  $("hdrConfigBackup").textContent = t.hdrConfigBackup;
+  $("btnExportConfig").textContent = t.exportConfig;
+  $("btnImportConfig").textContent = t.importConfig;
 
   const theme = document.documentElement.getAttribute("data-theme");
   $("btnTheme").textContent = theme === "dark" ? t.themeLight : t.themeDark;
@@ -1384,17 +1406,21 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (mode === "balanced") {
       protectionSettings.phishingGuardEnabled = true;
       protectionSettings.badgeAlertEnabled = true;
+      protectionSettings.networkBlockerEnabled = false;
     } else if (mode === "strict") {
       protectionSettings.phishingGuardEnabled = true;
       protectionSettings.badgeAlertEnabled = true;
       protectionSettings.autoCleanEnabled = true;
+      protectionSettings.networkBlockerEnabled = true;
     }
     await chrome.storage.local.set({
       policyMode: mode,
       phishingGuardEnabled: protectionSettings.phishingGuardEnabled,
       badgeAlertEnabled: protectionSettings.badgeAlertEnabled,
-      autoCleanEnabled: protectionSettings.autoCleanEnabled
+      autoCleanEnabled: protectionSettings.autoCleanEnabled,
+      networkBlockerEnabled: protectionSettings.networkBlockerEnabled
     });
+    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
     await loadProtectionSettings();
     if (currentTab && currentTab.id) {
       chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
@@ -1409,6 +1435,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     await chrome.storage.local.set({ phishingGuardEnabled: enabled, policyMode: "custom" });
     await loadProtectionSettings();
     setStatus(enabled ? "Phishing detection enabled." : "Phishing detection disabled.");
+  });
+
+  $("toggleNetworkBlocker").addEventListener("change", async (e) => {
+    const enabled = e.target.checked;
+    protectionSettings.networkBlockerEnabled = enabled;
+    protectionSettings.policyMode = "custom";
+    await chrome.storage.local.set({ networkBlockerEnabled: enabled, policyMode: "custom" });
+    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+    await loadProtectionSettings();
+    setStatus(enabled ? "Network tracker blocker enabled." : "Network tracker blocker disabled.");
   });
 
   $("toggleAutoClean").addEventListener("change", async (e) => {
@@ -1470,6 +1506,59 @@ document.addEventListener("DOMContentLoaded", async () => {
     a.click();
     URL.revokeObjectURL(url);
     setStatus("Events JSON exported.");
+  });
+
+  $("btnExportConfig").addEventListener("click", () => {
+    const cfg = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      ...protectionSettings
+    };
+    const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `security-auditor-config-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatus(currentLang === "en" ? "Config exported." : "Konfigurasi diekspor.");
+  });
+
+  $("btnImportConfig").addEventListener("click", () => {
+    $("importConfigFile").click();
+  });
+
+  $("importConfigFile").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object") throw new Error("Invalid JSON");
+
+      const cleanDomains = (arr) =>
+        Array.isArray(arr)
+          ? Array.from(new Set(arr.map((x) => String(x).trim().toLowerCase()).filter((x) => x && x.includes(".")))).sort()
+          : [];
+
+      const next = {
+        policyMode: ["balanced", "strict", "custom"].includes(parsed.policyMode) ? parsed.policyMode : "balanced",
+        autoCleanEnabled: Boolean(parsed.autoCleanEnabled),
+        badgeAlertEnabled: parsed.badgeAlertEnabled !== undefined ? Boolean(parsed.badgeAlertEnabled) : true,
+        phishingGuardEnabled: parsed.phishingGuardEnabled !== undefined ? Boolean(parsed.phishingGuardEnabled) : true,
+        networkBlockerEnabled: Boolean(parsed.networkBlockerEnabled),
+        whitelistDomains: cleanDomains(parsed.whitelistDomains),
+        customBlocklist: cleanDomains(parsed.customBlocklist)
+      };
+
+      await chrome.storage.local.set(next);
+      chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+      await refreshAll();
+      setStatus(currentLang === "en" ? "Config imported." : "Konfigurasi berhasil diimpor.");
+    } catch (_) {
+      showBanner("error", currentLang === "en" ? "Invalid config JSON file." : "File JSON konfigurasi tidak valid.");
+    }
   });
 
   await refreshAll();

@@ -173,6 +173,19 @@
       <div class="setting-card">
         <div class="setting-row">
           <div>
+            <div class="setting-title" id="titleNetwork">Blokir Tracker Jaringan (DNR)</div>
+            <p class="setting-desc" id="descNetwork">Blokir request ke domain pelacak pihak ketiga secara langsung (dikecualikan untuk Whitelist).</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleNetworkBlocker" />
+            <span class="switch-label" id="labelNetworkBlocker">Mati</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-row">
+          <div>
             <div class="setting-title" id="titleAutoClean">Smart Auto-Clean Cookie</div>
             <p class="setting-desc" id="descAutoClean">Menghapus cookie saat tab ditutup/pindah hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali Whitelist).</p>
           </div>
@@ -214,6 +227,15 @@
         <button type="submit" class="btn-danger-sm" id="btnAddBlocklist">Blokir</button>
       </form>
       <div id="blocklistList" class="cookie-list"></div>
+
+      <div class="section-header">
+        <h2 id="hdrConfigBackup">Backup &amp; Restore Pengaturan</h2>
+      </div>
+      <div class="bulk-actions">
+        <button id="btnExportConfig" class="btn-secondary-sm" type="button">Export Config JSON</button>
+        <button id="btnImportConfig" class="btn-tool" type="button">Import Config JSON</button>
+        <input type="file" id="importConfigFile" accept="application/json,.json" hidden />
+      </div>
     </section>
 
     <!-- TAB 5: SECURITY EVENTS -->
