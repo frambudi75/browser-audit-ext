@@ -1,0 +1,160 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  assessUrlThreat,
+  shouldBlockNavigation,
+  cookieMatchesHost,
+  getRegistrableDomain
+} = require("../threat.js");
+
+const balanced = { policyMode: "balanced", whitelistDomains: [], customBlocklist: [] };
+const strict = { policyMode: "strict", whitelistDomains: [], customBlocklist: [] };
+
+function levelOf(url, settings = balanced) {
+  return assessUrlThreat(url, settings).level;
+}
+
+test("legitimate sites are not flagged", () => {
+  const safeUrls = [
+    "https://www.google.com/search?q=test",
+    "https://accounts.google.com/signin",
+    "https://www.google.com.au/",
+    "https://www.google.de/",
+    "https://github.com/frambudi75/browser-audit-ext",
+    "https://frambudi75.github.io/",
+    "https://github-readme-stats.vercel.app/api",
+    "https://ib.bri.co.id/",
+    "https://www.klikbca.com/",
+    "https://login.microsoftonline.com/",
+    "https://www.paypal.com/signin",
+    "https://appleid.apple.com/",
+    "https://otakudesu.blog/",
+    "https://www.youtube.com/watch?v=1"
+  ];
+  for (const url of safeUrls) {
+    assert.equal(levelOf(url), "safe", url);
+  }
+});
+
+test("brand names inside unrelated words are not flagged", () => {
+  const safeUrls = [
+    "https://pineapple-recipes.com/",
+    "https://fabric-store.com/",
+    "https://novo-shop.com/",
+    "https://cambridge-university.org/",
+    "https://brilliant.org/",
+    "https://danamon.co.id/",
+    "https://applebees.com/",
+    "https://www.abcabc.com/",
+    "https://jordana-store.com/login"
+  ];
+  for (const url of safeUrls) {
+    assert.equal(levelOf(url), "safe", url);
+  }
+});
+
+test("brand mention without login words is not flagged", () => {
+  assert.equal(levelOf("https://google-fonts-helper.dev/"), "safe");
+  assert.equal(levelOf("https://paypal-community-fans.com/"), "safe");
+});
+
+test("local and development hosts are ignored", () => {
+  const localUrls = [
+    "http://localhost/keamanan/",
+    "http://127.0.0.1:8080/login",
+    "http://192.168.5.11/admin",
+    "http://bca-login.test/",
+    "http://paypal-verify.localhost/",
+    "http://intranet/login"
+  ];
+  for (const url of localUrls) {
+    assert.equal(levelOf(url, strict), "safe", url);
+  }
+});
+
+test("local hosts still respect the custom blocklist", () => {
+  const cfg = { ...balanced, customBlocklist: ["evil.test"] };
+  assert.equal(levelOf("http://evil.test/", cfg), "critical");
+});
+
+test("custom blocklist matches domain and subdomains", () => {
+  const cfg = { ...balanced, customBlocklist: ["evil-phish.xyz"] };
+  assert.equal(levelOf("https://evil-phish.xyz/", cfg), "critical");
+  assert.equal(levelOf("https://login.evil-phish.xyz/", cfg), "critical");
+  assert.equal(levelOf("https://notevil-phish.xyz/", cfg), "safe");
+});
+
+test("whitelist overrides heuristics", () => {
+  const cfg = { ...balanced, whitelistDomains: ["paypal-login.com"] };
+  assert.equal(levelOf("https://paypal-login.com/", cfg), "safe");
+});
+
+test("credential spoofing with a domain before @ is critical", () => {
+  assert.equal(levelOf("https://google.com@evil.example.org/"), "critical");
+  assert.equal(levelOf("https://user@example.org/"), "high");
+});
+
+test("official domain used as subdomain is critical", () => {
+  assert.equal(levelOf("https://paypal.com.secure-account.net/"), "critical");
+  assert.equal(levelOf("https://www.bca.co.id.verify-now.com/"), "critical");
+});
+
+test("brand impersonation with login words is flagged", () => {
+  assert.equal(levelOf("https://paypal-login.com/"), "high");
+  assert.equal(levelOf("https://bca-verify.net/"), "high");
+  assert.equal(levelOf("https://paypallogin.com/"), "high");
+  assert.equal(levelOf("https://paypa1-secure.com/"), "high");
+  assert.equal(levelOf("https://g00gle-account.net/"), "high");
+  assert.equal(levelOf("https://login.bri.id/"), "high");
+});
+
+test("brand + login words + risky TLD is critical", () => {
+  assert.equal(levelOf("https://bca-login.xyz/"), "critical");
+  assert.equal(levelOf("https://microsoft-verify.top/"), "critical");
+});
+
+test("punycode is a warning, not a block", () => {
+  assert.equal(levelOf("https://xn--mnchen-3ya.de/"), "high");
+  assert.equal(shouldBlockNavigation(assessUrlThreat("https://xn--mnchen-3ya.de/", balanced), "balanced"), false);
+});
+
+test("block decision follows policy", () => {
+  const high = { level: "high", reasons: ["x"] };
+  const critical = { level: "critical", reasons: ["x"] };
+  assert.equal(shouldBlockNavigation(high, "balanced"), false);
+  assert.equal(shouldBlockNavigation(high, "custom"), false);
+  assert.equal(shouldBlockNavigation(high, "strict"), true);
+  assert.equal(shouldBlockNavigation(critical, "balanced"), true);
+  assert.equal(shouldBlockNavigation({ level: "safe", reasons: [] }, "strict"), false);
+});
+
+test("strict-only checks", () => {
+  assert.equal(levelOf("http://45.12.33.10/login", balanced), "safe");
+  assert.equal(levelOf("http://45.12.33.10/login", strict), "high");
+});
+
+test("non-http URLs are safe", () => {
+  assert.equal(levelOf("chrome://extensions"), "safe");
+  assert.equal(levelOf("edge://settings"), "safe");
+  assert.equal(levelOf(""), "safe");
+  assert.equal(levelOf("not a url"), "safe");
+});
+
+test("registrable domain handles multi-part suffixes", () => {
+  assert.equal(getRegistrableDomain("ib.bri.co.id"), "bri.co.id");
+  assert.equal(getRegistrableDomain("a.b.example.com"), "example.com");
+  assert.equal(getRegistrableDomain("user.github.io"), "user.github.io");
+});
+
+test("cookie host matching respects host-only and domain cookies", () => {
+  const shared = { domain: ".example.com", hostOnly: false };
+  const hostOnlyApi = { domain: "api.example.com", hostOnly: true };
+
+  assert.equal(cookieMatchesHost(shared, "dashboard.example.com"), true);
+  assert.equal(cookieMatchesHost(shared, "example.com"), true);
+  assert.equal(cookieMatchesHost(shared, "notexample.com"), false);
+
+  assert.equal(cookieMatchesHost(hostOnlyApi, "api.example.com"), true);
+  assert.equal(cookieMatchesHost(hostOnlyApi, "dashboard.example.com"), false);
+  assert.equal(cookieMatchesHost(hostOnlyApi, "v2.api.example.com"), false);
+});

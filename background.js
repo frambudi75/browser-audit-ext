@@ -1,3 +1,7 @@
+importScripts("threat.js");
+
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, cookieMatchesHost } = self.ThreatEngine;
+
 const SECURITY_HEADERS = [
   "content-security-policy",
   "strict-transport-security",
@@ -9,31 +13,9 @@ const SECURITY_HEADERS = [
 
 const SENSITIVE_NAME_RE = /session|sess|token|auth|sid|jwt|csrf|xsrf|login|secret|passwd|key|refresh|access/i;
 
-const OFFICIAL_BRAND_DOMAINS = {
-  google: ["google.com", "google.co.id", "googleapis.com", "gstatic.com"],
-  paypal: ["paypal.com"],
-  microsoft: ["microsoft.com", "live.com", "outlook.com", "office.com", "microsoftonline.com"],
-  apple: ["apple.com", "icloud.com"],
-  facebook: ["facebook.com", "fb.com"],
-  instagram: ["instagram.com"],
-  whatsapp: ["whatsapp.com"],
-  github: ["github.com", "githubusercontent.com"],
-  bca: ["bca.co.id", "klikbca.com"],
-  mandiri: ["bankmandiri.co.id", "livinbymandiri.id"],
-  bri: ["bri.co.id"],
-  bni: ["bni.co.id"],
-  tokopedia: ["tokopedia.com"],
-  shopee: ["shopee.co.id", "shopee.com"],
-  dana: ["dana.id"],
-  ovo: ["ovo.id"],
-  binance: ["binance.com"]
-};
-
-const LURE_WORDS_RE = /(login|signin|verify|secure|update|support|alert|auth|account|confirm|wallet|claim|recover|suspend)/i;
-const RISKY_TLDS = /\.(xyz|top|tk|ml|ga|cf|gq|buzz|click|work|support|vip)$/i;
-
 const memoryHeaders = new Map();
 const memoryTabUrls = new Map();
+const loggedWarningHosts = new Set();
 
 const DEFAULT_SETTINGS = {
   policyMode: "balanced", // "balanced" | "strict" | "custom"
@@ -68,7 +50,7 @@ async function logSecurityEvent(level, type, domain, message) {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toISOString(),
       level,   // "critical" | "high" | "low" | "info"
-      type,    // "PHISHING_BLOCK" | "AUTO_CLEAN" | "HTTP_WARNING" | "SESSION_RISK"
+      type,    // "PHISHING_BLOCK" | "PHISHING_WARNING" | "AUTO_CLEAN"
       domain: domain || "-",
       message
     });
@@ -77,14 +59,6 @@ async function logSecurityEvent(level, type, domain, message) {
     }
     await chrome.storage.local.set({ securityEvents: events });
   } catch (_) {}
-}
-
-function isDomainInList(hostname, list) {
-  const host = (hostname || "").toLowerCase();
-  return list.some((entry) => {
-    const clean = entry.toLowerCase().trim().replace(/^\.+/, "");
-    return clean && (host === clean || host.endsWith(`.${clean}`));
-  });
 }
 
 async function isSessionAllowlisted(hostname) {
@@ -97,89 +71,10 @@ async function isSessionAllowlisted(hostname) {
   }
 }
 
-function isPrivateOrLocalHost(host) {
-  const h = (host || "").toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
-  if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
-  return false;
-}
-
-function assessUrlThreat(rawUrl, settings) {
-  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
-    return { level: "safe", reasons: [] };
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch (_) {
-    return { level: "safe", reasons: [] };
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (isDomainInList(host, settings.whitelistDomains)) {
-    return { level: "safe", reasons: [] };
-  }
-
-  const reasons = [];
-
-  // 1. Custom blocklist match
-  if (isDomainInList(host, settings.customBlocklist)) {
-    reasons.push("Domain listed in your custom blocklist.");
-  }
-
-  // 2. Authority @ spoofing (e.g. https://google.com@evil.com)
-  if (parsed.username || parsed.password) {
-    reasons.push("URL contains '@' credentials/authority spoofing pattern.");
-  }
-
-  // 3. Punycode / IDN homograph
-  if (/(^|\.)xn--/i.test(host)) {
-    reasons.push("Domain uses Punycode (xn--) which can disguise homograph phishing links.");
-  }
-
-  // 4. Brand impersonation lookalike
-  for (const [brand, officialDomains] of Object.entries(OFFICIAL_BRAND_DOMAINS)) {
-    if (host.includes(brand)) {
-      const isOfficial = isDomainInList(host, officialDomains);
-      if (!isOfficial && (LURE_WORDS_RE.test(host) || RISKY_TLDS.test(host) || host.includes("-"))) {
-        reasons.push(`Possible "${brand}" brand impersonation on untrusted domain (${host}).`);
-        break;
-      }
-    }
-  }
-
-  // 5. Strict-only extra checks
-  if (settings.policyMode === "strict" && !isPrivateOrLocalHost(host)) {
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && LURE_WORDS_RE.test(parsed.pathname)) {
-      reasons.push("Public IP address used with login/verification path.");
-    }
-    if (host.split(".").length >= 5 && RISKY_TLDS.test(host)) {
-      reasons.push("Excessive subdomains on high-risk TLD.");
-    }
-  }
-
-  if (reasons.length > 0) {
-    return { level: "critical", reasons };
-  }
-  return { level: "safe", reasons: [] };
-}
-
 function buildCookieUrl(cookie) {
   const scheme = cookie.secure ? "https://" : "http://";
   const host = cookie.domain.startsWith(".") ? cookie.domain.slice(1) : cookie.domain;
   return `${scheme}${host}${cookie.path || "/"}`;
-}
-
-function cookieMatchesHost(cookie, hostname) {
-  const cookieHost = (cookie.domain || "").toLowerCase().replace(/^\./, "");
-  const h = (hostname || "").toLowerCase();
-  if (!cookieHost || !h) return false;
-  if (cookie.hostOnly) {
-    return h === cookieHost;
-  }
-  return h === cookieHost || h.endsWith(`.${cookieHost}`);
 }
 
 async function saveTabHeaders(tabId, data) {
@@ -230,7 +125,8 @@ async function getTabUrl(tabId) {
   return null;
 }
 
-// 4-Level Badge: Green (OK), Yellow (!), Orange (!), Red (!!)
+// 4-level badge: green "OK", yellow "!" (low), orange "!" (high), red "!!" (critical).
+// Green only means no findings from the checks this extension runs, not that a site is safe.
 async function updateBadgeForTab(tabId, url) {
   const settings = await getSettings();
   if (!settings.badgeAlertEnabled || !url || !/^https?:\/\//i.test(url)) {
@@ -253,13 +149,13 @@ async function updateBadgeForTab(tabId, url) {
     const cookies = await chrome.cookies.getAll({ url });
     const hasRiskySession = cookies.some((c) => SENSITIVE_NAME_RE.test(c.name) && !c.httpOnly);
 
-    if (parsed.protocol === "http:" || hasRiskySession) {
+    if (threat.level === "high" || parsed.protocol === "http:" || hasRiskySession) {
+      let reason = "Session cookie without HttpOnly";
+      if (threat.level === "high") reason = threat.reasons[0];
+      else if (parsed.protocol === "http:") reason = "Unencrypted HTTP connection";
       await chrome.action.setBadgeBackgroundColor({ tabId, color: "#C2410C" });
       await chrome.action.setBadgeText({ tabId, text: "!" });
-      const msg = parsed.protocol === "http:"
-        ? "Unencrypted HTTP connection"
-        : "Session cookie without HttpOnly";
-      return { status: "high", reason: msg };
+      return { status: "high", reason };
     }
 
     const headerData = await getTabHeaders(tabId);
@@ -283,6 +179,8 @@ async function updateBadgeForTab(tabId, url) {
   }
 }
 
+// Runs only when a tab is closed. Cleaning on cross-domain navigation was removed because
+// it deleted session cookies in the middle of OAuth/SSO redirects (app.com -> accounts.google.com -> app.com).
 async function runSmartAutoCleanForUrl(closedUrl, excludeTabId) {
   if (!closedUrl || !/^https?:\/\//i.test(closedUrl)) return;
   const settings = await getSettings();
@@ -302,9 +200,11 @@ async function runSmartAutoCleanForUrl(closedUrl, excludeTabId) {
   const allTabs = await chrome.tabs.query({});
   const remainingHosts = [];
   for (const t of allTabs) {
-    if (t.id === excludeTabId || !t.url || !/^https?:\/\//i.test(t.url)) continue;
+    if (t.id === excludeTabId) continue;
+    const tabUrl = t.pendingUrl || t.url;
+    if (!tabUrl || !/^https?:\/\//i.test(tabUrl)) continue;
     try {
-      remainingHosts.push(new URL(t.url).hostname.toLowerCase());
+      remainingHosts.push(new URL(tabUrl).hostname.toLowerCase());
     } catch (_) {}
   }
 
@@ -317,7 +217,7 @@ async function runSmartAutoCleanForUrl(closedUrl, excludeTabId) {
       continue;
     }
 
-    // Do not delete shared domain cookies (e.g. .example.com) if another tab (e.g. dashboard.example.com) still uses it
+    // Keep shared cookies (.example.com) while another tab such as dashboard.example.com still uses them.
     const stillUsedByAnotherTab = remainingHosts.some((h) => cookieMatchesHost(c, h));
     if (stillUsedByAnotherTab) {
       continue;
@@ -336,14 +236,13 @@ async function runSmartAutoCleanForUrl(closedUrl, excludeTabId) {
       "info",
       "AUTO_CLEAN",
       closedHost,
-      `Cleaned ${removedCount} unused cookie(s) after closing/leaving ${closedHost}.`
+      `Cleaned ${removedCount} unused cookie(s) after closing ${closedHost}.`
     );
   }
 }
 
-async function checkAndProtectNavigation(tabId, url) {
+async function checkAndProtectNavigation(tabId, url, previousUrl) {
   if (!url || !/^https?:\/\//i.test(url)) return;
-  if (url.startsWith(chrome.runtime.getURL(""))) return;
 
   const settings = await getSettings();
   if (!settings.phishingGuardEnabled) return;
@@ -358,14 +257,36 @@ async function checkAndProtectNavigation(tabId, url) {
   if (await isSessionAllowlisted(host)) return;
 
   const threat = assessUrlThreat(url, settings);
-  if (threat.level === "critical") {
-    await logSecurityEvent("critical", "PHISHING_BLOCK", host, threat.reasons.join(" "));
-    const warnUrl = chrome.runtime.getURL(
-      `warning.html?target=${encodeURIComponent(url)}&reason=${encodeURIComponent(threat.reasons.join(" | "))}`
-    );
+  if (threat.level === "safe") return;
+
+  if (shouldBlockNavigation(threat, settings.policyMode)) {
+    await logSecurityEvent(threat.level, "PHISHING_BLOCK", host, threat.reasons.join(" "));
+
+    // Give the warning page a safe place to return to, so "Back" never re-opens the blocked URL.
+    let backUrl = "";
+    if (previousUrl && /^https?:\/\//i.test(previousUrl)) {
+      const prevThreat = assessUrlThreat(previousUrl, settings);
+      if (!shouldBlockNavigation(prevThreat, settings.policyMode)) {
+        backUrl = previousUrl;
+      }
+    }
+
+    const params = new URLSearchParams({
+      target: url,
+      reason: threat.reasons.join(" | "),
+      level: threat.level,
+      back: backUrl
+    });
     try {
-      await chrome.tabs.update(tabId, { url: warnUrl });
+      await chrome.tabs.update(tabId, { url: chrome.runtime.getURL(`warning.html?${params.toString()}`) });
     } catch (_) {}
+    return;
+  }
+
+  // Heuristic warning under Balanced/Custom: shown in badge and popup, logged once per host.
+  if (!loggedWarningHosts.has(host)) {
+    loggedWarningHosts.add(host);
+    await logSecurityEvent("high", "PHISHING_WARNING", host, threat.reasons.join(" "));
   }
 }
 
@@ -395,25 +316,11 @@ chrome.webRequest.onHeadersReceived.addListener(
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const newUrl = changeInfo.url || (tab && tab.url);
 
-  if (changeInfo.url) {
-    const prevUrl = await getTabUrl(tabId);
-    if (prevUrl && /^https?:\/\//i.test(prevUrl)) {
-      try {
-        const prevHost = new URL(prevUrl).hostname;
-        const nextHost = /^https?:\/\//i.test(changeInfo.url)
-          ? new URL(changeInfo.url).hostname
-          : "";
-        if (prevHost && prevHost !== nextHost) {
-          runSmartAutoCleanForUrl(prevUrl, null);
-        }
-      } catch (_) {}
-    }
-
-    if (/^https?:\/\//i.test(changeInfo.url)) {
-      await saveTabUrl(tabId, changeInfo.url);
-      await checkAndProtectNavigation(tabId, changeInfo.url);
-    }
-  } else if (newUrl && /^https?:\/\//i.test(newUrl)) {
+  if (changeInfo.url && /^https?:\/\//i.test(changeInfo.url)) {
+    const previousUrl = await getTabUrl(tabId);
+    await saveTabUrl(tabId, changeInfo.url);
+    await checkAndProtectNavigation(tabId, changeInfo.url, previousUrl);
+  } else if (!changeInfo.url && newUrl && /^https?:\/\//i.test(newUrl)) {
     saveTabUrl(tabId, newUrl);
   }
 

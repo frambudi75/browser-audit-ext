@@ -724,15 +724,22 @@ async function loadSiteAudit() {
       url: currentTab.url
     });
     const badgeEl = $("siteProtStatus");
+    badgeEl.title = "";
     if (prot && prot.threat && prot.threat.level === "critical") {
       badgeEl.className = "badge danger";
       badgeEl.textContent = currentLang === "en" ? "Protection: Threat Detected" : "Proteksi: Ancaman Terdeteksi";
+      badgeEl.title = (prot.threat.reasons || [])[0] || "";
+    } else if (prot && prot.threat && prot.threat.level === "high") {
+      badgeEl.className = "badge warn";
+      badgeEl.textContent = currentLang === "en" ? "Protection: Suspicious Domain" : "Proteksi: Domain Mencurigakan";
+      badgeEl.title = (prot.threat.reasons || [])[0] || "";
     } else if (prot && prot.badge && (prot.badge.status === "high" || prot.badge.status === "low")) {
       badgeEl.className = "badge warn";
       badgeEl.textContent = currentLang === "en" ? "Protection: Warning" : "Proteksi: Peringatan";
+      badgeEl.title = prot.badge.reason || "";
     } else {
       badgeEl.className = "badge ok";
-      badgeEl.textContent = currentLang === "en" ? "Protection: Active (Clean)" : "Proteksi: Aktif (Aman)";
+      badgeEl.textContent = currentLang === "en" ? "Protection: Active (No Findings)" : "Proteksi: Aktif (Tanpa Temuan)";
     }
   } catch (_) {}
 

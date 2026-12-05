@@ -20,9 +20,13 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
+          node --check threat.js
           node --check background.js
           node --check popup.js
           node --check warning.js
+
+      - name: Run unit tests
+        run: node --test tests/threat.test.js
 
       - name: Validate manifest.json
         run: |
