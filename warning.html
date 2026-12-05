@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Peringatan Phishing — Security Auditor</title>
+  <link rel="stylesheet" href="warning.css" />
+</head>
+<body>
+  <main class="card" role="alertdialog" aria-labelledby="warnTitle" aria-describedby="warnReason">
+    <div class="header">
+      <svg width="36" height="36" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <polygon points="9,2 23,2 30,9 30,23 23,30 9,30 2,23 2,9" fill="#B91C1C" stroke="#FEE2E2" stroke-width="1.5"/>
+        <rect x="14.5" y="8.5" width="3" height="10" rx="1" fill="#FFFFFF"/>
+        <circle cx="16" cy="22" r="1.8" fill="#FFFFFF"/>
+      </svg>
+      <div>
+        <span class="tag">Protection Mode</span>
+        <h1 id="warnTitle">Tautan Berpotensi Phishing atau Berbahaya</h1>
+      </div>
+    </div>
+
+    <p class="lead">
+      <strong>Cookie &amp; Security Auditor</strong> menahan navigasi ke alamat berikut karena terdeteksi pola yang mencurigakan:
+    </p>
+
+    <div class="box">
+      <div class="box-label">URL Tujuan</div>
+      <div id="warnTarget" class="mono">-</div>
+    </div>
+
+    <div class="box">
+      <div class="box-label">Alasan Deteksi</div>
+      <div id="warnReason">-</div>
+    </div>
+
+    <div class="actions">
+      <button id="btnBack" type="button" class="btn-primary">Kembali Aman</button>
+      <button id="btnProceed" type="button" class="btn-secondary">Lanjutkan dengan Sadar (Sesi Ini)</button>
+    </div>
+  </main>
+  <script src="warning.js"></script>
+</body>
+</html>

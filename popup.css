@@ -205,6 +205,24 @@ main {
   margin-top: 7px;
 }
 
+.prot-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 7px;
+}
+
+#policySelect {
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .score-box {
   min-width: 64px;
   text-align: center;

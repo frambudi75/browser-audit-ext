@@ -16,7 +16,7 @@
       </svg>
       <div>
         <h1>Security Auditor</h1>
-        <p class="subtitle" id="appSubtitle">Audit lokal cookie, storage, header &amp; ekstensi</p>
+        <p class="subtitle" id="appSubtitle">Audit lokal &amp; Protection Mode</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -28,9 +28,10 @@
 
   <nav class="tabs" role="tablist" aria-label="Mode Audit">
     <button class="tab-btn active" data-tab="site" role="tab" aria-selected="true" aria-controls="tab-site" id="tabBtnSite">Situs Aktif</button>
-    <button class="tab-btn" data-tab="all" role="tab" aria-selected="false" aria-controls="tab-all" id="tabBtnAll">Semua Cookie</button>
+    <button class="tab-btn" data-tab="all" role="tab" aria-selected="false" aria-controls="tab-all" id="tabBtnAll">Cookie</button>
     <button class="tab-btn" data-tab="ext" role="tab" aria-selected="false" aria-controls="tab-ext" id="tabBtnExt">Ekstensi</button>
     <button class="tab-btn" data-tab="protect" role="tab" aria-selected="false" aria-controls="tab-protect" id="tabBtnProtect">Proteksi</button>
+    <button class="tab-btn" data-tab="events" role="tab" aria-selected="false" aria-controls="tab-events" id="tabBtnEvents">Events</button>
   </nav>
 
   <div id="stateBanner" class="state-banner" role="status" aria-live="polite" hidden></div>
@@ -42,7 +43,8 @@
         <div class="site-info">
           <div class="site-domain" id="siteDomain">-</div>
           <div class="site-proto" id="siteProto">Memeriksa protokol...</div>
-          <div class="site-actions">
+          <div class="prot-row">
+            <span class="badge ok" id="siteProtStatus">Proteksi: Aman</span>
             <button id="btnCopyAudit" class="btn-tool" type="button" disabled>Salin Laporan (MD)</button>
           </div>
         </div>
@@ -144,8 +146,35 @@
       <div class="setting-card">
         <div class="setting-row">
           <div>
-            <div class="setting-title" id="titleAutoClean">Auto-Clean Cookie saat Tab Ditutup</div>
-            <p class="setting-desc" id="descAutoClean">Otomatis menghapus cookie domain saat semua tab domain tersebut ditutup, kecuali domain yang ada di Whitelist.</p>
+            <div class="setting-title" id="titlePolicy">Kebijakan Proteksi (Protection Policy)</div>
+            <p class="setting-desc" id="descPolicy">Balanced: seimbang. Strict: Auto-Clean aktif + deteksi phishing ketat. Custom: atur manual.</p>
+          </div>
+          <select id="policySelect" aria-label="Protection Policy">
+            <option value="balanced">Balanced</option>
+            <option value="strict">Strict</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" id="titlePhishing">Deteksi Link Phishing &amp; Domain Berbahaya</div>
+            <p class="setting-desc" id="descPhishing">Peringatkan saat membuka domain Punycode (xn--), spoofing @, tiruan brand, atau blocklist.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="togglePhishing" />
+            <span class="switch-label" id="labelPhishing">Aktif</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title" id="titleAutoClean">Smart Auto-Clean Cookie</div>
+            <p class="setting-desc" id="descAutoClean">Menghapus cookie saat tab ditutup/pindah hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali Whitelist).</p>
           </div>
           <label class="switch">
             <input type="checkbox" id="toggleAutoClean" />
@@ -157,8 +186,8 @@
       <div class="setting-card">
         <div class="setting-row">
           <div>
-            <div class="setting-title" id="titleBadge">Badge Peringatan di Ikon</div>
-            <p class="setting-desc" id="descBadge">Tampilkan tanda "!" pada ikon jika halaman memakai HTTP tanpa enkripsi atau punya cookie sesi tanpa HttpOnly.</p>
+            <div class="setting-title" id="titleBadge">Badge Indikator 4-Level</div>
+            <p class="setting-desc" id="descBadge">Hijau (OK), Kuning (risiko rendah), Oranye (risiko tinggi), Merah (ancaman kritis).</p>
           </div>
           <label class="switch">
             <input type="checkbox" id="toggleBadge" />
@@ -171,13 +200,29 @@
         <h2><span id="hdrWhitelist">Whitelist Domain</span> (<span id="whitelistCount">0</span>)</h2>
         <button id="btnWhitelistCurrent" class="btn-secondary-sm" type="button" disabled>Tambah Situs Aktif</button>
       </div>
-
       <form id="whitelistForm" class="toolbar">
         <input type="text" id="whitelistInput" placeholder="Contoh: github.com atau mail.google.com" aria-label="Domain untuk whitelist" />
         <button type="submit" class="btn-secondary-sm" id="btnAddWhitelist">Tambah</button>
       </form>
-
       <div id="whitelistList" class="cookie-list"></div>
+
+      <div class="section-header">
+        <h2><span id="hdrBlocklist">Blocklist Domain Berbahaya</span> (<span id="blocklistCount">0</span>)</h2>
+      </div>
+      <form id="blocklistForm" class="toolbar">
+        <input type="text" id="blocklistInput" placeholder="Tambah domain mencurigakan, misal: evil-phish.xyz" aria-label="Domain untuk blocklist" />
+        <button type="submit" class="btn-danger-sm" id="btnAddBlocklist">Blokir</button>
+      </form>
+      <div id="blocklistList" class="cookie-list"></div>
+    </section>
+
+    <!-- TAB 5: SECURITY EVENTS -->
+    <section id="tab-events" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnEvents">
+      <div class="bulk-actions">
+        <button id="btnClearEvents" class="btn-danger-sm" type="button">Bersihkan Log</button>
+        <button id="btnExportEvents" class="btn-secondary-sm" type="button">Export Events JSON</button>
+      </div>
+      <div id="eventsList" class="cookie-list"></div>
     </section>
   </main>
 

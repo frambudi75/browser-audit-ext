@@ -22,6 +22,7 @@ jobs:
         run: |
           node --check background.js
           node --check popup.js
+          node --check warning.js
 
       - name: Validate manifest.json
         run: |

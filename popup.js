@@ -52,12 +52,13 @@ const BROAD_HOST_RE = /^(<all_urls>|\*:\/\/\*\/\*|https?:\/\/\*\/\*)$/i;
 
 const I18N = {
   id: {
-    subtitle: "Audit lokal cookie, storage, header & ekstensi",
+    subtitle: "Audit lokal & Protection Mode",
     refresh: "Muat Ulang",
     tabSite: "Situs Aktif",
-    tabAll: "Semua Cookie",
+    tabAll: "Cookie",
     tabExt: "Ekstensi",
     tabProtect: "Proteksi",
+    tabEvents: "Events",
     copyAudit: "Salin Laporan (MD)",
     score: "Skor",
     hdrHttp: "Header Keamanan HTTP (klik untuk detail)",
@@ -82,26 +83,36 @@ const I18N = {
     extCookie: "Akses Cookie",
     extBroad: "Akses Semua Situs",
     hdrExtAudit: "Audit Izin Ekstensi Terpasang",
-    titleAutoClean: "Auto-Clean Cookie saat Tab Ditutup",
-    descAutoClean: "Otomatis menghapus cookie domain saat semua tab domain tersebut ditutup, kecuali domain yang ada di Whitelist.",
-    titleBadge: "Badge Peringatan di Ikon",
-    descBadge: "Tampilkan tanda \"!\" pada ikon jika halaman memakai HTTP tanpa enkripsi atau punya cookie sesi tanpa HttpOnly.",
+    titlePolicy: "Kebijakan Proteksi (Protection Policy)",
+    descPolicy: "Balanced: seimbang. Strict: Auto-Clean aktif + deteksi phishing ketat. Custom: atur manual.",
+    titlePhishing: "Deteksi Link Phishing & Domain Berbahaya",
+    descPhishing: "Peringatkan saat membuka domain Punycode (xn--), spoofing @, tiruan brand, atau blocklist.",
+    titleAutoClean: "Smart Auto-Clean Cookie",
+    descAutoClean: "Menghapus cookie saat tab ditutup/pindah hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali Whitelist).",
+    titleBadge: "Badge Indikator 4-Level",
+    descBadge: "Hijau (OK), Kuning (risiko rendah), Oranye (risiko tinggi), Merah (ancaman kritis).",
     hdrWhitelist: "Whitelist Domain",
     addCurrentSite: "Tambah Situs Aktif",
     whitelistPh: "Contoh: github.com atau mail.google.com",
     add: "Tambah",
+    hdrBlocklist: "Blocklist Domain Berbahaya",
+    blocklistPh: "Tambah domain mencurigakan, misal: evil-phish.xyz",
+    block: "Blokir",
+    clearEvents: "Bersihkan Log",
+    exportEvents: "Export Events JSON",
     on: "Aktif",
     off: "Mati",
     themeLight: "Terang",
     themeDark: "Gelap"
   },
   en: {
-    subtitle: "Local audit for cookies, storage, headers & extensions",
+    subtitle: "Local audit & Protection Mode",
     refresh: "Refresh",
     tabSite: "Active Site",
-    tabAll: "All Cookies",
+    tabAll: "Cookies",
     tabExt: "Extensions",
     tabProtect: "Protection",
+    tabEvents: "Events",
     copyAudit: "Copy Report (MD)",
     score: "Score",
     hdrHttp: "HTTP Security Headers (click for details)",
@@ -126,14 +137,23 @@ const I18N = {
     extCookie: "Cookie Access",
     extBroad: "All Sites Access",
     hdrExtAudit: "Installed Extensions Permission Audit",
-    titleAutoClean: "Auto-Clean Cookies on Tab Close",
-    descAutoClean: "Automatically removes cookies when all tabs for a domain are closed, unless the domain is in the Whitelist.",
-    titleBadge: "Toolbar Alert Badge",
-    descBadge: "Show an \"!\" badge on the icon when a site uses unencrypted HTTP or has session cookies without HttpOnly.",
+    titlePolicy: "Protection Policy",
+    descPolicy: "Balanced: standard protection. Strict: Auto-Clean on + strict phishing rules. Custom: manual toggles.",
+    titlePhishing: "Phishing & Malicious Domain Detection",
+    descPhishing: "Warn on Punycode (xn--), '@' authority spoofing, brand impersonation, or blocklist matches.",
+    titleAutoClean: "Smart Auto-Clean Cookies",
+    descAutoClean: "Removes cookies on tab close/navigation only when no other open subdomain tab shares them (except Whitelist).",
+    titleBadge: "4-Level Indicator Badge",
+    descBadge: "Green (OK), Yellow (low risk), Orange (high risk), Red (critical threat).",
     hdrWhitelist: "Domain Whitelist",
     addCurrentSite: "Add Active Site",
     whitelistPh: "e.g. github.com or mail.google.com",
     add: "Add",
+    hdrBlocklist: "Malicious Domain Blocklist",
+    blocklistPh: "Add suspicious domain, e.g. evil-phish.xyz",
+    block: "Block",
+    clearEvents: "Clear Log",
+    exportEvents: "Export Events JSON",
     on: "On",
     off: "Off",
     themeLight: "Light",
@@ -150,12 +170,16 @@ let siteStorageItems = [];
 let siteExternalScripts = [];
 let allCookies = [];
 let filteredCookies = [];
+let securityEvents = [];
 let groupByDomain = false;
 let selectedHeaderKey = null;
 let protectionSettings = {
+  policyMode: "balanced",
   autoCleanEnabled: false,
   badgeAlertEnabled: true,
-  whitelistDomains: []
+  phishingGuardEnabled: true,
+  whitelistDomains: [],
+  customBlocklist: []
 };
 
 const $ = (id) => document.getElementById(id);
@@ -659,6 +683,8 @@ async function loadSiteAudit() {
       ? "Open an HTTP or HTTPS website to run the audit."
       : "Buka situs HTTP atau HTTPS untuk menjalankan audit.";
     $("siteProto").className = "site-proto";
+    $("siteProtStatus").className = "badge info";
+    $("siteProtStatus").textContent = currentLang === "en" ? "Protection: Standby" : "Proteksi: Standby";
     $("scoreValue").textContent = "-";
     $("scoreBox").className = "score-box";
     renderHeaders({});
@@ -690,6 +716,25 @@ async function loadSiteAudit() {
     ? (currentLang === "en" ? "HTTPS (Encrypted)" : "HTTPS (Koneksi Terenkripsi)")
     : (currentLang === "en" ? "HTTP Unencrypted (Risky!)" : "HTTP Tidak Terenkripsi (Rentan Penyadapan)");
   $("siteProto").className = `site-proto ${isHttps ? "proto-ok" : "proto-bad"}`;
+
+  try {
+    const prot = await chrome.runtime.sendMessage({
+      type: "GET_PROTECTION_STATUS",
+      tabId: currentTab.id,
+      url: currentTab.url
+    });
+    const badgeEl = $("siteProtStatus");
+    if (prot && prot.threat && prot.threat.level === "critical") {
+      badgeEl.className = "badge danger";
+      badgeEl.textContent = currentLang === "en" ? "Protection: Threat Detected" : "Proteksi: Ancaman Terdeteksi";
+    } else if (prot && prot.badge && (prot.badge.status === "high" || prot.badge.status === "low")) {
+      badgeEl.className = "badge warn";
+      badgeEl.textContent = currentLang === "en" ? "Protection: Warning" : "Proteksi: Peringatan";
+    } else {
+      badgeEl.className = "badge ok";
+      badgeEl.textContent = currentLang === "en" ? "Protection: Active (Clean)" : "Proteksi: Aktif (Aman)";
+    }
+  } catch (_) {}
 
   let headerMap = {};
   try {
@@ -896,40 +941,57 @@ async function loadExtensionsAudit() {
 
 async function loadProtectionSettings() {
   const defaults = {
+    policyMode: "balanced",
     autoCleanEnabled: false,
     badgeAlertEnabled: true,
-    whitelistDomains: []
+    phishingGuardEnabled: true,
+    whitelistDomains: [],
+    customBlocklist: []
   };
   const res = await chrome.storage.local.get(defaults);
   protectionSettings = {
+    policyMode: ["balanced", "strict", "custom"].includes(res.policyMode) ? res.policyMode : "balanced",
     autoCleanEnabled: Boolean(res.autoCleanEnabled),
     badgeAlertEnabled: Boolean(res.badgeAlertEnabled),
-    whitelistDomains: Array.isArray(res.whitelistDomains) ? res.whitelistDomains : []
+    phishingGuardEnabled: Boolean(res.phishingGuardEnabled),
+    whitelistDomains: Array.isArray(res.whitelistDomains) ? res.whitelistDomains : [],
+    customBlocklist: Array.isArray(res.customBlocklist) ? res.customBlocklist : []
   };
 
   const t = I18N[currentLang];
+  $("policySelect").value = protectionSettings.policyMode;
+
+  $("togglePhishing").checked = protectionSettings.phishingGuardEnabled;
+  $("labelPhishing").textContent = protectionSettings.phishingGuardEnabled ? t.on : t.off;
+
   $("toggleAutoClean").checked = protectionSettings.autoCleanEnabled;
   $("labelAutoClean").textContent = protectionSettings.autoCleanEnabled ? t.on : t.off;
 
   $("toggleBadge").checked = protectionSettings.badgeAlertEnabled;
   $("labelBadge").textContent = protectionSettings.badgeAlertEnabled ? t.on : t.off;
 
-  renderWhitelist();
+  renderDomainList($("whitelistList"), $("whitelistCount"), protectionSettings.whitelistDomains, "whitelistDomains",
+    currentLang === "en"
+      ? "Whitelist is empty. Add trusted domains before enabling Auto-Clean."
+      : "Whitelist masih kosong. Tambahkan domain tepercaya sebelum mengaktifkan Auto-Clean."
+  );
+
+  renderDomainList($("blocklistList"), $("blocklistCount"), protectionSettings.customBlocklist, "customBlocklist",
+    currentLang === "en"
+      ? "Custom blocklist is empty. Built-in phishing rules remain active."
+      : "Blocklist kustom kosong. Aturan deteksi phishing bawaan tetap aktif."
+  );
 }
 
-function renderWhitelist() {
-  const list = $("whitelistList");
-  list.textContent = "";
-  const domains = protectionSettings.whitelistDomains;
-  $("whitelistCount").textContent = String(domains.length);
+function renderDomainList(container, countEl, domains, storageKey, emptyMsg) {
+  container.textContent = "";
+  countEl.textContent = String(domains.length);
 
   if (!domains.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = currentLang === "en"
-      ? "Whitelist is empty. Add trusted domains before enabling Auto-Clean."
-      : "Whitelist masih kosong. Tambahkan domain tepercaya (misalnya akun kerja atau bank) sebelum mengaktifkan Auto-Clean.";
-    list.appendChild(empty);
+    empty.textContent = emptyMsg;
+    container.appendChild(empty);
     return;
   }
 
@@ -949,35 +1011,90 @@ function renderWhitelist() {
     delBtn.type = "button";
     delBtn.textContent = currentLang === "en" ? "Remove" : "Hapus";
     delBtn.addEventListener("click", async () => {
-      protectionSettings.whitelistDomains = protectionSettings.whitelistDomains.filter(
-        (d) => d !== domain
-      );
-      await chrome.storage.local.set({ whitelistDomains: protectionSettings.whitelistDomains });
-      renderWhitelist();
-      setStatus(`"${domain}" removed from whitelist.`);
+      protectionSettings[storageKey] = protectionSettings[storageKey].filter((d) => d !== domain);
+      await chrome.storage.local.set({ [storageKey]: protectionSettings[storageKey] });
+      await loadProtectionSettings();
+      setStatus(`"${domain}" removed.`);
     });
 
     top.appendChild(nameEl);
     top.appendChild(delBtn);
     card.appendChild(top);
-    list.appendChild(card);
+    container.appendChild(card);
   }
 }
 
-async function addDomainToWhitelist(raw) {
+async function addDomainToList(raw, storageKey) {
   const clean = raw.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^\.+/, "");
   if (!clean || !clean.includes(".")) {
     setStatus(currentLang === "en" ? "Enter a valid domain, e.g. github.com." : "Masukkan nama domain yang valid, misalnya github.com.");
     return;
   }
-  if (!protectionSettings.whitelistDomains.includes(clean)) {
-    protectionSettings.whitelistDomains.push(clean);
-    protectionSettings.whitelistDomains.sort();
-    await chrome.storage.local.set({ whitelistDomains: protectionSettings.whitelistDomains });
-    renderWhitelist();
-    setStatus(`"${clean}" added to whitelist.`);
+  const list = protectionSettings[storageKey];
+  if (!list.includes(clean)) {
+    list.push(clean);
+    list.sort();
+    await chrome.storage.local.set({ [storageKey]: list });
+    await loadProtectionSettings();
+    setStatus(`"${clean}" added.`);
   } else {
-    setStatus(`"${clean}" already in whitelist.`);
+    setStatus(`"${clean}" already exists.`);
+  }
+}
+
+async function loadSecurityEvents() {
+  const res = await chrome.storage.local.get({ securityEvents: [] });
+  securityEvents = Array.isArray(res.securityEvents) ? res.securityEvents : [];
+
+  const container = $("eventsList");
+  container.textContent = "";
+  $("btnClearEvents").disabled = securityEvents.length === 0;
+  $("btnExportEvents").disabled = securityEvents.length === 0;
+
+  if (!securityEvents.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = currentLang === "en"
+      ? "No security events recorded yet. Phishing blocks and Auto-Clean activity will appear here."
+      : "Belum ada event keamanan yang tercatat. Blokir phishing dan aktivitas Auto-Clean akan muncul di sini.";
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const ev of securityEvents.slice(0, 100)) {
+    const card = document.createElement("div");
+    card.className = "cookie-card";
+
+    const top = document.createElement("div");
+    top.className = "cookie-top";
+
+    const meta = document.createElement("div");
+    const domEl = document.createElement("div");
+    domEl.className = "cookie-name";
+    domEl.textContent = `${ev.type} — ${ev.domain}`;
+
+    const msgEl = document.createElement("div");
+    msgEl.className = "cookie-domain";
+    msgEl.textContent = ev.message;
+
+    meta.appendChild(domEl);
+    meta.appendChild(msgEl);
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "meta-count";
+    timeEl.textContent = new Date(ev.timestamp).toLocaleTimeString();
+
+    top.appendChild(meta);
+    top.appendChild(timeEl);
+
+    const badges = document.createElement("div");
+    badges.className = "badges";
+    const variant = ev.level === "critical" ? "danger" : ev.level === "high" ? "warn" : "info";
+    badges.appendChild(createBadge(ev.level.toUpperCase(), variant));
+
+    card.appendChild(top);
+    card.appendChild(badges);
+    container.appendChild(card);
   }
 }
 
@@ -993,6 +1110,7 @@ function applyLanguage(lang) {
   $("tabBtnAll").textContent = t.tabAll;
   $("tabBtnExt").textContent = t.tabExt;
   $("tabBtnProtect").textContent = t.tabProtect;
+  $("tabBtnEvents").textContent = t.tabEvents;
   $("btnCopyAudit").textContent = t.copyAudit;
   $("scoreLabel").textContent = t.score;
   $("hdrHttpTitle").textContent = t.hdrHttp;
@@ -1016,6 +1134,10 @@ function applyLanguage(lang) {
   $("lblExtCookie").textContent = t.extCookie;
   $("lblExtBroad").textContent = t.extBroad;
   $("hdrExtAudit").textContent = t.hdrExtAudit;
+  $("titlePolicy").textContent = t.titlePolicy;
+  $("descPolicy").textContent = t.descPolicy;
+  $("titlePhishing").textContent = t.titlePhishing;
+  $("descPhishing").textContent = t.descPhishing;
   $("titleAutoClean").textContent = t.titleAutoClean;
   $("descAutoClean").textContent = t.descAutoClean;
   $("titleBadge").textContent = t.titleBadge;
@@ -1024,6 +1146,11 @@ function applyLanguage(lang) {
   $("btnWhitelistCurrent").textContent = t.addCurrentSite;
   $("whitelistInput").placeholder = t.whitelistPh;
   $("btnAddWhitelist").textContent = t.add;
+  $("hdrBlocklist").textContent = t.hdrBlocklist;
+  $("blocklistInput").placeholder = t.blocklistPh;
+  $("btnAddBlocklist").textContent = t.block;
+  $("btnClearEvents").textContent = t.clearEvents;
+  $("btnExportEvents").textContent = t.exportEvents;
 
   const theme = document.documentElement.getAttribute("data-theme");
   $("btnTheme").textContent = theme === "dark" ? t.themeLight : t.themeDark;
@@ -1068,11 +1195,9 @@ async function refreshAll() {
       loadSiteAudit(),
       loadAllCookies(),
       loadExtensionsAudit(),
-      loadProtectionSettings()
+      loadProtectionSettings(),
+      loadSecurityEvents()
     ]);
-    if (currentTab && currentTab.id) {
-      chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
-    }
     hideBanner();
     setStatus(currentLang === "en" ? "Audit complete." : "Audit selesai.");
   } catch (err) {
@@ -1239,36 +1364,98 @@ document.addEventListener("DOMContentLoaded", async () => {
     setStatus(currentLang === "en" ? "JSON report downloaded." : "Laporan audit JSON diunduh.");
   });
 
+  $("policySelect").addEventListener("change", async (e) => {
+    const mode = e.target.value;
+    protectionSettings.policyMode = mode;
+    if (mode === "balanced") {
+      protectionSettings.phishingGuardEnabled = true;
+      protectionSettings.badgeAlertEnabled = true;
+    } else if (mode === "strict") {
+      protectionSettings.phishingGuardEnabled = true;
+      protectionSettings.badgeAlertEnabled = true;
+      protectionSettings.autoCleanEnabled = true;
+    }
+    await chrome.storage.local.set({
+      policyMode: mode,
+      phishingGuardEnabled: protectionSettings.phishingGuardEnabled,
+      badgeAlertEnabled: protectionSettings.badgeAlertEnabled,
+      autoCleanEnabled: protectionSettings.autoCleanEnabled
+    });
+    await loadProtectionSettings();
+    if (currentTab && currentTab.id) {
+      chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
+    }
+    setStatus(`Policy: ${mode}`);
+  });
+
+  $("togglePhishing").addEventListener("change", async (e) => {
+    const enabled = e.target.checked;
+    protectionSettings.phishingGuardEnabled = enabled;
+    protectionSettings.policyMode = "custom";
+    await chrome.storage.local.set({ phishingGuardEnabled: enabled, policyMode: "custom" });
+    await loadProtectionSettings();
+    setStatus(enabled ? "Phishing detection enabled." : "Phishing detection disabled.");
+  });
+
   $("toggleAutoClean").addEventListener("change", async (e) => {
     const enabled = e.target.checked;
     protectionSettings.autoCleanEnabled = enabled;
-    $("labelAutoClean").textContent = enabled ? I18N[currentLang].on : I18N[currentLang].off;
-    await chrome.storage.local.set({ autoCleanEnabled: enabled });
-    setStatus(enabled ? "Auto-Clean enabled." : "Auto-Clean disabled.");
+    protectionSettings.policyMode = "custom";
+    await chrome.storage.local.set({ autoCleanEnabled: enabled, policyMode: "custom" });
+    await loadProtectionSettings();
+    setStatus(enabled ? "Smart Auto-Clean enabled." : "Smart Auto-Clean disabled.");
   });
 
   $("toggleBadge").addEventListener("change", async (e) => {
     const enabled = e.target.checked;
     protectionSettings.badgeAlertEnabled = enabled;
-    $("labelBadge").textContent = enabled ? I18N[currentLang].on : I18N[currentLang].off;
-    await chrome.storage.local.set({ badgeAlertEnabled: enabled });
+    protectionSettings.policyMode = "custom";
+    await chrome.storage.local.set({ badgeAlertEnabled: enabled, policyMode: "custom" });
+    await loadProtectionSettings();
     if (currentTab && currentTab.id) {
       chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
     }
-    setStatus(enabled ? "Alert badge enabled." : "Alert badge disabled.");
+    setStatus(enabled ? "4-level badge enabled." : "Badge disabled.");
   });
 
   $("btnWhitelistCurrent").addEventListener("click", async () => {
     if (currentHostname) {
-      await addDomainToWhitelist(currentHostname);
+      await addDomainToList(currentHostname, "whitelistDomains");
     }
   });
 
   $("whitelistForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const val = $("whitelistInput").value;
-    await addDomainToWhitelist(val);
+    await addDomainToList($("whitelistInput").value, "whitelistDomains");
     $("whitelistInput").value = "";
+  });
+
+  $("blocklistForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await addDomainToList($("blocklistInput").value, "customBlocklist");
+    $("blocklistInput").value = "";
+  });
+
+  $("btnClearEvents").addEventListener("click", async () => {
+    await chrome.storage.local.set({ securityEvents: [] });
+    await loadSecurityEvents();
+    setStatus("Security events cleared.");
+  });
+
+  $("btnExportEvents").addEventListener("click", () => {
+    const report = {
+      exportedAt: new Date().toISOString(),
+      totalEvents: securityEvents.length,
+      events: securityEvents
+    };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `security-events-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatus("Events JSON exported.");
   });
 
   await refreshAll();

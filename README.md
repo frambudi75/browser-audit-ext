@@ -23,10 +23,14 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
 - **Ekstensi**:
   - Audit seluruh extension yang terpasang di browser untuk mendeteksi izin berisiko (`cookies`, `webRequest`, `scripting`, `<all_urls>`), lengkap dengan tombol **Nonaktifkan / Aktifkan** langsung.
 - **Proteksi & Preferensi**:
-  - **Auto-Clean Cookie saat Tab Ditutup**: otomatis menghapus cookie domain saat semua tab domain tersebut ditutup (kecuali domain di Whitelist).
-  - **Badge Peringatan Ikon**: menampilkan tanda `!` di ikon toolbar jika situs memakai HTTP tanpa enkripsi atau memiliki cookie sesi tanpa `HttpOnly`.
-  - **Whitelist Domain**: daftar domain tepercaya agar tidak ikut terhapus oleh Auto-Clean.
+  - **Protection Policy**: pilihan mode **Balanced**, **Strict**, dan **Custom**.
+  - **Deteksi Link Phishing & Domain Berbahaya**: mendeteksi domain Punycode (`xn--`), spoofing `@`, tiruan brand, dan custom blocklist, lalu menampilkan halaman peringatan lokal dengan opsi kembali aman atau lanjutkan untuk sesi tersebut.
+  - **Smart Auto-Clean Cookie**: menghapus cookie saat tab ditutup/berpindah navigasi hanya jika tidak ada tab subdomain lain yang masih memakainya (kecuali domain di Whitelist).
+  - **Badge Indikator 4-Level**: Hijau (`OK`), Kuning (`!` risiko rendah), Oranye (`!` risiko tinggi), Merah (`!!` ancaman kritis).
+  - **Whitelist & Blocklist Domain**: kelola domain tepercaya dan domain yang ingin diblokir.
   - Toggle **Bahasa (ID / EN)** dan **Tema (Terang / Gelap)**.
+- **Security Events**:
+  - Riwayat lokal aktivitas proteksi (blokir phishing, pembersihan Auto-Clean) tanpa menyimpan nilai cookie/token, lengkap dengan **Export Events JSON**.
 
 ## Cara Memasang di Chrome / Edge / Brave
 1. Clone repositori ini atau download sebagai ZIP lalu ekstrak.
