@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cookie &amp; Security Auditor</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-logo" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <polygon points="9,2 23,2 30,9 30,23 23,30 9,30 2,23 2,9" fill="#0F5C4D" stroke="#F7F5F0" stroke-width="1.5"/>
+        <circle cx="16" cy="12.5" r="4.2" fill="#F7F5F0"/>
+        <rect x="14.1" y="15.5" width="3.8" height="6.8" rx="1" fill="#F7F5F0"/>
+      </svg>
+      <div>
+        <h1>Security Auditor</h1>
+        <p class="subtitle">Audit lokal cookie, storage &amp; header</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnTheme" class="btn-tool" type="button" title="Ganti tema terang atau gelap" aria-label="Ganti tema">Gelap</button>
+      <button id="btnRefresh" class="btn-tool" type="button" title="Muat ulang audit" aria-label="Muat ulang audit">Muat Ulang</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Mode Audit">
+    <button class="tab-btn active" data-tab="site" role="tab" aria-selected="true" aria-controls="tab-site" id="tabBtnSite">Situs Aktif</button>
+    <button class="tab-btn" data-tab="all" role="tab" aria-selected="false" aria-controls="tab-all" id="tabBtnAll">Semua Cookie</button>
+    <button class="tab-btn" data-tab="protect" role="tab" aria-selected="false" aria-controls="tab-protect" id="tabBtnProtect">Proteksi</button>
+  </nav>
+
+  <div id="stateBanner" class="state-banner" role="status" aria-live="polite" hidden></div>
+
+  <main>
+    <!-- TAB 1: SITE AUDIT -->
+    <section id="tab-site" class="tab-panel active" role="tabpanel" aria-labelledby="tabBtnSite">
+      <div class="site-card">
+        <div class="site-info">
+          <div class="site-domain" id="siteDomain">-</div>
+          <div class="site-proto" id="siteProto">Memeriksa protokol...</div>
+        </div>
+        <div class="score-box" id="scoreBox">
+          <span class="score-value" id="scoreValue">-</span>
+          <span class="score-label">Skor</span>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <h2>Header Keamanan HTTP</h2>
+        <span class="meta-count" id="headerCount">0/6</span>
+      </div>
+      <div id="headersList" class="headers-grid"></div>
+
+      <div class="section-header">
+        <h2>Cookie Situs Ini (<span id="siteCookieCount">0</span>)</h2>
+        <button id="btnClearSite" class="btn-danger-sm" type="button" disabled>Hapus Semua</button>
+      </div>
+      <div id="siteCookiesList" class="cookie-list"></div>
+
+      <div class="section-header">
+        <h2>Web Storage: localStorage &amp; sessionStorage (<span id="storageCount">0</span>)</h2>
+        <button id="btnClearStorage" class="btn-danger-sm" type="button" disabled>Bersihkan</button>
+      </div>
+      <div id="storageList" class="cookie-list"></div>
+    </section>
+
+    <!-- TAB 2: ALL COOKIES -->
+    <section id="tab-all" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnAll">
+      <div class="stats-row">
+        <div class="stat-cell">
+          <strong id="statTotal">0</strong>
+          <span>Total Cookie</span>
+        </div>
+        <div class="stat-cell warn">
+          <strong id="statNoHttpOnly">0</strong>
+          <span>Tanpa HttpOnly</span>
+        </div>
+        <div class="stat-cell danger">
+          <strong id="statNoSecure">0</strong>
+          <span>Tanpa Secure</span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <input type="search" id="searchInput" placeholder="Cari domain atau nama cookie..." aria-label="Cari domain atau nama cookie" />
+        <select id="filterSelect" aria-label="Filter cookie">
+          <option value="all">Semua</option>
+          <option value="risky">Berisiko (Tanpa HttpOnly/Secure)</option>
+          <option value="sensitive">Indikasi Sesi/Token</option>
+          <option value="insecure">Tanpa Secure (HTTP)</option>
+        </select>
+      </div>
+
+      <div class="bulk-actions">
+        <button id="btnClearFiltered" class="btn-danger-sm" type="button">Hapus Hasil Filter</button>
+        <button id="btnExport" class="btn-secondary-sm" type="button">Export Laporan JSON</button>
+      </div>
+
+      <div id="allCookiesList" class="cookie-list"></div>
+    </section>
+
+    <!-- TAB 3: PROTECTION & WHITELIST -->
+    <section id="tab-protect" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnProtect">
+      <div class="setting-card">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Auto-Clean Cookie saat Tab Ditutup</div>
+            <p class="setting-desc">Otomatis menghapus cookie domain saat semua tab domain tersebut ditutup, kecuali domain yang ada di Whitelist.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleAutoClean" />
+            <span class="switch-label" id="labelAutoClean">Mati</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="setting-card">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Badge Peringatan di Ikon</div>
+            <p class="setting-desc">Tampilkan tanda "!" pada ikon jika halaman memakai HTTP tanpa enkripsi atau punya cookie sesi tanpa HttpOnly.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggleBadge" />
+            <span class="switch-label" id="labelBadge">Aktif</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <h2>Whitelist Domain (<span id="whitelistCount">0</span>)</h2>
+        <button id="btnWhitelistCurrent" class="btn-secondary-sm" type="button" disabled>Tambah Situs Aktif</button>
+      </div>
+
+      <form id="whitelistForm" class="toolbar">
+        <input type="text" id="whitelistInput" placeholder="Contoh: github.com atau mail.google.com" aria-label="Domain untuk whitelist" />
+        <button type="submit" class="btn-secondary-sm">Tambah</button>
+      </form>
+
+      <div id="whitelistList" class="cookie-list"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="statusMsg">Siap</span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
