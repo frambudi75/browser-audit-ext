@@ -16,10 +16,11 @@
       </svg>
       <div>
         <h1>Security Auditor</h1>
-        <p class="subtitle">Audit lokal cookie, storage, header &amp; ekstensi</p>
+        <p class="subtitle" id="appSubtitle">Audit lokal cookie, storage, header &amp; ekstensi</p>
       </div>
     </div>
     <div class="topbar-actions">
+      <button id="btnLang" class="btn-tool" type="button" title="Switch language ID / EN" aria-label="Switch language">EN</button>
       <button id="btnTheme" class="btn-tool" type="button" title="Ganti tema terang atau gelap" aria-label="Ganti tema">Gelap</button>
       <button id="btnRefresh" class="btn-tool" type="button" title="Muat ulang audit" aria-label="Muat ulang audit">Muat Ulang</button>
     </div>
@@ -41,22 +42,25 @@
         <div class="site-info">
           <div class="site-domain" id="siteDomain">-</div>
           <div class="site-proto" id="siteProto">Memeriksa protokol...</div>
+          <div class="site-actions">
+            <button id="btnCopyAudit" class="btn-tool" type="button" disabled>Salin Laporan (MD)</button>
+          </div>
         </div>
         <div class="score-box" id="scoreBox">
           <span class="score-value" id="scoreValue">-</span>
-          <span class="score-label">Skor</span>
+          <span class="score-label" id="scoreLabel">Skor</span>
         </div>
       </div>
 
       <div class="section-header">
-        <h2>Header Keamanan HTTP (klik untuk detail)</h2>
+        <h2 id="hdrHttpTitle">Header Keamanan HTTP (klik untuk detail)</h2>
         <span class="meta-count" id="headerCount">0/6</span>
       </div>
       <div id="headersList" class="headers-grid"></div>
       <div id="headerDetail" class="header-detail" hidden></div>
 
       <div class="section-header">
-        <h2>Cookie Situs Ini (<span id="siteCookieCount">0</span>)</h2>
+        <h2><span id="hdrSiteCookies">Cookie Situs Ini</span> (<span id="siteCookieCount">0</span>)</h2>
         <button id="btnClearSite" class="btn-danger-sm" type="button" disabled>Hapus Semua</button>
       </div>
       <div id="siteCookiesList" class="cookie-list"></div>
@@ -66,6 +70,11 @@
         <button id="btnClearStorage" class="btn-danger-sm" type="button" disabled>Bersihkan</button>
       </div>
       <div id="storageList" class="cookie-list"></div>
+
+      <div class="section-header">
+        <h2><span id="hdrExtScripts">Skrip Eksternal (Third-Party)</span> (<span id="scriptsCount">0</span>)</h2>
+      </div>
+      <div id="scriptsList" class="cookie-list"></div>
     </section>
 
     <!-- TAB 2: ALL COOKIES -->
@@ -73,31 +82,33 @@
       <div class="stats-row">
         <div class="stat-cell">
           <strong id="statTotal">0</strong>
-          <span>Total Cookie</span>
+          <span id="lblStatTotal">Total Cookie</span>
         </div>
         <div class="stat-cell warn">
           <strong id="statNoHttpOnly">0</strong>
-          <span>Tanpa HttpOnly</span>
+          <span id="lblStatNoHttp">Tanpa HttpOnly</span>
         </div>
         <div class="stat-cell danger">
           <strong id="statNoSecure">0</strong>
-          <span>Tanpa Secure</span>
+          <span id="lblStatNoSec">Tanpa Secure</span>
         </div>
       </div>
 
       <div class="toolbar">
         <input type="search" id="searchInput" placeholder="Cari domain atau nama cookie..." aria-label="Cari domain atau nama cookie" />
         <select id="filterSelect" aria-label="Filter cookie">
-          <option value="all">Semua</option>
-          <option value="risky">Berisiko (Tanpa HttpOnly/Secure)</option>
-          <option value="sensitive">Indikasi Sesi/Token</option>
-          <option value="insecure">Tanpa Secure (HTTP)</option>
+          <option value="all" id="optAll">Semua</option>
+          <option value="risky" id="optRisky">Berisiko (Tanpa HttpOnly/Secure)</option>
+          <option value="sensitive" id="optSensitive">Indikasi Sesi/Token</option>
+          <option value="tracker" id="optTracker">Tracker / Analytics</option>
+          <option value="insecure" id="optInsecure">Tanpa Secure (HTTP)</option>
         </select>
       </div>
 
       <div class="bulk-actions">
         <div class="bulk-left">
           <button id="btnClearFiltered" class="btn-danger-sm" type="button">Hapus Filter</button>
+          <button id="btnClearTrackers" class="btn-danger-sm" type="button" disabled>Hapus Tracker</button>
           <button id="btnGroupView" class="btn-tool" type="button">Grup Domain</button>
         </div>
         <button id="btnExport" class="btn-secondary-sm" type="button">Export JSON</button>
@@ -111,19 +122,19 @@
       <div class="stats-row">
         <div class="stat-cell">
           <strong id="extTotal">0</strong>
-          <span>Ekstensi Aktif</span>
+          <span id="lblExtTotal">Ekstensi Aktif</span>
         </div>
         <div class="stat-cell warn">
           <strong id="extCookieAccess">0</strong>
-          <span>Akses Cookie</span>
+          <span id="lblExtCookie">Akses Cookie</span>
         </div>
         <div class="stat-cell danger">
           <strong id="extBroadHost">0</strong>
-          <span>Akses Semua Situs</span>
+          <span id="lblExtBroad">Akses Semua Situs</span>
         </div>
       </div>
       <div class="section-header">
-        <h2>Audit Izin Ekstensi Terpasang</h2>
+        <h2 id="hdrExtAudit">Audit Izin Ekstensi Terpasang</h2>
       </div>
       <div id="extensionsList" class="cookie-list"></div>
     </section>
@@ -133,8 +144,8 @@
       <div class="setting-card">
         <div class="setting-row">
           <div>
-            <div class="setting-title">Auto-Clean Cookie saat Tab Ditutup</div>
-            <p class="setting-desc">Otomatis menghapus cookie domain saat semua tab domain tersebut ditutup, kecuali domain yang ada di Whitelist.</p>
+            <div class="setting-title" id="titleAutoClean">Auto-Clean Cookie saat Tab Ditutup</div>
+            <p class="setting-desc" id="descAutoClean">Otomatis menghapus cookie domain saat semua tab domain tersebut ditutup, kecuali domain yang ada di Whitelist.</p>
           </div>
           <label class="switch">
             <input type="checkbox" id="toggleAutoClean" />
@@ -146,8 +157,8 @@
       <div class="setting-card">
         <div class="setting-row">
           <div>
-            <div class="setting-title">Badge Peringatan di Ikon</div>
-            <p class="setting-desc">Tampilkan tanda "!" pada ikon jika halaman memakai HTTP tanpa enkripsi atau punya cookie sesi tanpa HttpOnly.</p>
+            <div class="setting-title" id="titleBadge">Badge Peringatan di Ikon</div>
+            <p class="setting-desc" id="descBadge">Tampilkan tanda "!" pada ikon jika halaman memakai HTTP tanpa enkripsi atau punya cookie sesi tanpa HttpOnly.</p>
           </div>
           <label class="switch">
             <input type="checkbox" id="toggleBadge" />
@@ -157,13 +168,13 @@
       </div>
 
       <div class="section-header">
-        <h2>Whitelist Domain (<span id="whitelistCount">0</span>)</h2>
+        <h2><span id="hdrWhitelist">Whitelist Domain</span> (<span id="whitelistCount">0</span>)</h2>
         <button id="btnWhitelistCurrent" class="btn-secondary-sm" type="button" disabled>Tambah Situs Aktif</button>
       </div>
 
       <form id="whitelistForm" class="toolbar">
         <input type="text" id="whitelistInput" placeholder="Contoh: github.com atau mail.google.com" aria-label="Domain untuk whitelist" />
-        <button type="submit" class="btn-secondary-sm">Tambah</button>
+        <button type="submit" class="btn-secondary-sm" id="btnAddWhitelist">Tambah</button>
       </form>
 
       <div id="whitelistList" class="cookie-list"></div>

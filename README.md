@@ -15,15 +15,18 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
   - Skor keamanan situs (0-100).
   - Audit cookie situs aktif beserta flag `HttpOnly`, `Secure`, `SameSite`, dan penanda cookie indikasi sesi/token.
   - Audit `localStorage` & `sessionStorage` untuk mendeteksi token/JWT yang rentan terhadap XSS, beserta tombol hapus satuan atau bersihkan semua.
+  - Audit **Skrip Eksternal (Third-Party)** untuk melihat domain JavaScript pihak ketiga yang dimuat halaman dan mendeteksi *mixed content* (`HTTP`).
+  - Tombol **Salin Laporan (MD)** untuk menyalin ringkasan audit situs dalam format Markdown.
 - **Semua Cookie**:
   - Ringkasan total cookie, cookie tanpa `HttpOnly`, dan cookie tanpa `Secure`.
-  - Pencarian berdasarkan domain atau nama cookie, filter risiko, mode **Grup Domain** (hapus semua cookie per domain dalam 1 klik), hapus hasil filter, dan **Export Laporan JSON** (nilai cookie/token tidak disertakan demi keamanan).
+  - Pencarian berdasarkan domain atau nama cookie, filter risiko, deteksi **Tracker / Analytics** beserta tombol **Hapus Tracker**, mode **Grup Domain**, hapus hasil filter, dan **Export Laporan JSON** (nilai cookie/token tidak disertakan demi keamanan).
 - **Ekstensi**:
   - Audit seluruh extension yang terpasang di browser untuk mendeteksi izin berisiko (`cookies`, `webRequest`, `scripting`, `<all_urls>`), lengkap dengan tombol **Nonaktifkan / Aktifkan** langsung.
-- **Proteksi**:
+- **Proteksi & Preferensi**:
   - **Auto-Clean Cookie saat Tab Ditutup**: otomatis menghapus cookie domain saat semua tab domain tersebut ditutup (kecuali domain di Whitelist).
   - **Badge Peringatan Ikon**: menampilkan tanda `!` di ikon toolbar jika situs memakai HTTP tanpa enkripsi atau memiliki cookie sesi tanpa `HttpOnly`.
   - **Whitelist Domain**: daftar domain tepercaya agar tidak ikut terhapus oleh Auto-Clean.
+  - Toggle **Bahasa (ID / EN)** dan **Tema (Terang / Gelap)**.
 
 ## Cara Memasang di Chrome / Edge / Brave
 1. Clone repositori ini atau download sebagai ZIP lalu ekstrak.

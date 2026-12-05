@@ -201,6 +201,10 @@ main {
 .proto-ok { color: var(--ok); }
 .proto-bad { color: var(--danger); }
 
+.site-actions {
+  margin-top: 7px;
+}
+
 .score-box {
   min-width: 64px;
   text-align: center;
