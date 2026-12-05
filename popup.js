@@ -1285,6 +1285,13 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     try {
       await navigator.clipboard.writeText(md);
+      const copyBtn = $("btnCopyAudit");
+      copyBtn.textContent = currentLang === "en" ? "Copied!" : "Tersalin!";
+      copyBtn.classList.add("active-tool");
+      setTimeout(() => {
+        copyBtn.textContent = I18N[currentLang].copyAudit;
+        copyBtn.classList.remove("active-tool");
+      }, 1500);
       setStatus(currentLang === "en" ? "Markdown report copied to clipboard." : "Laporan Markdown disalin ke clipboard.");
     } catch (_) {
       setStatus("Failed to copy to clipboard.");
