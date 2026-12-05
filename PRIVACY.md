@@ -10,6 +10,7 @@ Setiap izin yang diminta di `manifest.json` hanya digunakan untuk fungsi audit d
 - **`cookies`**: membaca atribut keamanan cookie (`HttpOnly`, `Secure`, `SameSite`, `session`) dan menghapus cookie atas perintah Anda atau melalui fitur Auto-Clean.
 - **`webRequest`**: memeriksa header keamanan HTTP (`CSP`, `HSTS`, `X-Frame-Options`, dll.) pada tab aktif di memori sesi lokal.
 - **`scripting` & `activeTab`**: memindai key pada `localStorage` dan `sessionStorage` di tab aktif untuk mendeteksi indikasi token/JWT. Nilai token tidak pernah dikirim keluar atau disertakan dalam laporan ekspor JSON.
+- **`management`**: membaca daftar extension yang terpasang beserta izinnya untuk fitur audit risiko extension di tab Ekstensi, serta mengaktifkan/menonaktifkannya atas perintah Anda.
 - **`storage`**: menyimpan preferensi lokal Anda (tema terang/gelap, status Auto-Clean, badge peringatan, dan daftar Whitelist domain) menggunakan `chrome.storage.local` dan `chrome.storage.session`.
 - **`<all_urls>`**: memungkinkan audit pada situs apa pun yang Anda buka.
 

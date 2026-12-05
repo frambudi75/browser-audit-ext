@@ -1,13 +1,47 @@
 const EXPECTED_HEADERS = [
-  { key: "content-security-policy", label: "CSP" },
-  { key: "strict-transport-security", label: "HSTS" },
-  { key: "x-frame-options", label: "X-Frame-Options" },
-  { key: "x-content-type-options", label: "X-Content-Type" },
-  { key: "referrer-policy", label: "Referrer-Policy" },
-  { key: "permissions-policy", label: "Permissions-Policy" }
+  {
+    key: "content-security-policy",
+    label: "CSP",
+    desc: "Membatasi sumber skrip dan resource untuk mencegah serangan XSS."
+  },
+  {
+    key: "strict-transport-security",
+    label: "HSTS",
+    desc: "Memaksa browser selalu memakai HTTPS agar tidak bisa di-downgrade ke HTTP."
+  },
+  {
+    key: "x-frame-options",
+    label: "X-Frame-Options",
+    desc: "Mencegah halaman disematkan di iframe situs lain (anti-Clickjacking)."
+  },
+  {
+    key: "x-content-type-options",
+    label: "X-Content-Type",
+    desc: "Mencegah browser menebak tipe MIME secara sembarangan (nosniff)."
+  },
+  {
+    key: "referrer-policy",
+    label: "Referrer-Policy",
+    desc: "Mengontrol informasi URL asal yang dikirim saat berpindah ke situs lain."
+  },
+  {
+    key: "permissions-policy",
+    label: "Permissions-Policy",
+    desc: "Membatasi akses fitur browser sensitif seperti kamera, mikrofon, dan lokasi."
+  }
 ];
 
 const SENSITIVE_NAME_RE = /session|sess|token|auth|sid|jwt|csrf|xsrf|login|secret|passwd|key|refresh|access/i;
+const RISKY_EXT_PERMS = new Set([
+  "cookies",
+  "webRequest",
+  "webRequestBlocking",
+  "scripting",
+  "history",
+  "clipboardRead",
+  "debugger"
+]);
+const BROAD_HOST_RE = /^(<all_urls>|\*:\/\/\*\/\*|https?:\/\/\*\/\*)$/i;
 
 let currentTab = null;
 let currentHostname = "";
@@ -15,6 +49,8 @@ let siteCookies = [];
 let siteStorageItems = [];
 let allCookies = [];
 let filteredCookies = [];
+let groupByDomain = false;
+let selectedHeaderKey = null;
 let protectionSettings = {
   autoCleanEnabled: false,
   badgeAlertEnabled: true,
@@ -148,8 +184,81 @@ function renderCookieList(container, cookies, emptyMessage, onDelete) {
   if (cookies.length > maxRender) {
     const more = document.createElement("div");
     more.className = "empty-state";
-    more.textContent = `Menampilkan ${maxRender} dari ${cookies.length} cookie. Gunakan kolom pencarian untuk menyaring domain tertentu.`;
+    more.textContent = `Menampilkan ${maxRender} dari ${cookies.length} cookie. Gunakan kolom pencarian atau aktifkan Grup Domain.`;
     container.appendChild(more);
+  }
+}
+
+function renderGroupedCookies(container, cookies, emptyMessage) {
+  container.textContent = "";
+
+  if (!cookies.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = emptyMessage;
+    container.appendChild(empty);
+    return;
+  }
+
+  const groups = new Map();
+  for (const c of cookies) {
+    const dom = c.domain.replace(/^\./, "");
+    if (!groups.has(dom)) groups.set(dom, []);
+    groups.get(dom).push(c);
+  }
+
+  const sorted = Array.from(groups.entries()).sort((a, b) => b[1].length - a[1].length);
+
+  for (const [dom, list] of sorted.slice(0, 120)) {
+    const card = document.createElement("div");
+    card.className = "cookie-card";
+
+    const top = document.createElement("div");
+    top.className = "cookie-top";
+
+    const meta = document.createElement("div");
+    const nameEl = document.createElement("div");
+    nameEl.className = "cookie-name";
+    nameEl.textContent = dom;
+
+    const infoEl = document.createElement("div");
+    infoEl.className = "cookie-domain";
+    const riskyCount = list.filter(isRiskyCookie).length;
+    infoEl.textContent = `${list.length} cookie (${riskyCount} berisiko)`;
+
+    meta.appendChild(nameEl);
+    meta.appendChild(infoEl);
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "btn-danger-sm";
+    delBtn.type = "button";
+    delBtn.textContent = "Hapus Domain";
+    delBtn.addEventListener("click", async () => {
+      for (const c of list) {
+        await removeCookie(c);
+      }
+      setStatus(`${list.length} cookie milik "${dom}" dihapus.`);
+      await refreshAll();
+    });
+
+    top.appendChild(meta);
+    top.appendChild(delBtn);
+
+    const badges = document.createElement("div");
+    badges.className = "badges";
+    badges.appendChild(createBadge(`Total: ${list.length}`, "info"));
+    if (riskyCount > 0) {
+      badges.appendChild(createBadge(`Berisiko: ${riskyCount}`, "warn"));
+    } else {
+      badges.appendChild(createBadge("Semua Aman", "ok"));
+    }
+    if (list.some((c) => isSensitiveName(c.name) && !c.httpOnly)) {
+      badges.appendChild(createBadge("Sesi No HttpOnly", "danger"));
+    }
+
+    card.appendChild(top);
+    card.appendChild(badges);
+    container.appendChild(card);
   }
 }
 
@@ -297,14 +406,18 @@ function calculateScore(isHttps, headerMap, cookies, storageItems) {
 
 function renderHeaders(headerMap) {
   const container = $("headersList");
+  const detailBox = $("headerDetail");
   container.textContent = "";
+  detailBox.hidden = true;
+  selectedHeaderKey = null;
   let presentCount = 0;
 
   for (const h of EXPECTED_HEADERS) {
     const present = headerMap && headerMap[h.key] !== undefined;
     if (present) presentCount++;
 
-    const item = document.createElement("div");
+    const item = document.createElement("button");
+    item.type = "button";
     item.className = "header-item";
 
     const name = document.createElement("span");
@@ -317,6 +430,33 @@ function renderHeaders(headerMap) {
 
     item.appendChild(name);
     item.appendChild(state);
+
+    item.addEventListener("click", () => {
+      container.querySelectorAll(".header-item").forEach((el) => el.classList.remove("selected"));
+      if (selectedHeaderKey === h.key) {
+        selectedHeaderKey = null;
+        detailBox.hidden = true;
+        return;
+      }
+      selectedHeaderKey = h.key;
+      item.classList.add("selected");
+      detailBox.textContent = "";
+
+      const title = document.createElement("strong");
+      title.textContent = `${h.label} (${present ? "Terpasang" : "Belum Terpasang"})`;
+      const desc = document.createElement("span");
+      desc.textContent = h.desc;
+      detailBox.appendChild(title);
+      detailBox.appendChild(desc);
+
+      if (present) {
+        const val = document.createElement("code");
+        val.textContent = headerMap[h.key] || "(nilai kosong)";
+        detailBox.appendChild(val);
+      }
+      detailBox.hidden = false;
+    });
+
     container.appendChild(item);
   }
 
@@ -432,11 +572,15 @@ function applyAllFilter() {
     ? "Belum ada cookie yang tersimpan di profil browser ini."
     : "Tidak ada cookie yang cocok dengan kata kunci atau filter saat ini. Ubah pencarian atau pilih filter 'Semua'.";
 
-  renderCookieList($("allCookiesList"), filteredCookies, emptyAllMsg, async (cookie) => {
-    await removeCookie(cookie);
-    setStatus(`Cookie "${cookie.name}" dihapus.`);
-    await refreshAll();
-  });
+  if (groupByDomain) {
+    renderGroupedCookies($("allCookiesList"), filteredCookies, emptyAllMsg);
+  } else {
+    renderCookieList($("allCookiesList"), filteredCookies, emptyAllMsg, async (cookie) => {
+      await removeCookie(cookie);
+      setStatus(`Cookie "${cookie.name}" dihapus.`);
+      await refreshAll();
+    });
+  }
 }
 
 async function loadAllCookies() {
@@ -445,6 +589,108 @@ async function loadAllCookies() {
   $("statNoHttpOnly").textContent = String(allCookies.filter((c) => !c.httpOnly).length);
   $("statNoSecure").textContent = String(allCookies.filter((c) => !c.secure).length);
   applyAllFilter();
+}
+
+async function loadExtensionsAudit() {
+  const container = $("extensionsList");
+  container.textContent = "";
+
+  if (!chrome.management || !chrome.management.getAll) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "Izin management belum aktif. Muat ulang extension di chrome://extensions.";
+    container.appendChild(empty);
+    return;
+  }
+
+  const all = await chrome.management.getAll();
+  const exts = all.filter((item) => item.type === "extension");
+
+  const enabledExts = exts.filter((e) => e.enabled);
+  const cookieExts = enabledExts.filter((e) => (e.permissions || []).includes("cookies"));
+  const broadExts = enabledExts.filter((e) =>
+    (e.hostPermissions || []).some((h) => BROAD_HOST_RE.test(h))
+  );
+
+  $("extTotal").textContent = String(enabledExts.length);
+  $("extCookieAccess").textContent = String(cookieExts.length);
+  $("extBroadHost").textContent = String(broadExts.length);
+
+  if (!exts.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "Tidak ada extension terpasang yang ditemukan.";
+    container.appendChild(empty);
+    return;
+  }
+
+  exts.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    const aRisk = (a.permissions || []).filter((p) => RISKY_EXT_PERMS.has(p)).length;
+    const bRisk = (b.permissions || []).filter((p) => RISKY_EXT_PERMS.has(p)).length;
+    return bRisk - aRisk;
+  });
+
+  for (const ext of exts) {
+    const card = document.createElement("div");
+    card.className = "cookie-card";
+
+    const top = document.createElement("div");
+    top.className = "cookie-top";
+
+    const meta = document.createElement("div");
+    const nameEl = document.createElement("div");
+    nameEl.className = "ext-title";
+    nameEl.textContent = `${ext.name} (v${ext.version})`;
+
+    const idEl = document.createElement("div");
+    idEl.className = "cookie-domain";
+    idEl.textContent = ext.id === chrome.runtime.id ? `${ext.id} (Extension ini)` : ext.id;
+
+    meta.appendChild(nameEl);
+    meta.appendChild(idEl);
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = ext.enabled ? "btn-danger-sm" : "btn-secondary-sm";
+    toggleBtn.textContent = ext.enabled ? "Nonaktifkan" : "Aktifkan";
+    toggleBtn.disabled = ext.id === chrome.runtime.id;
+    toggleBtn.addEventListener("click", async () => {
+      await chrome.management.setEnabled(ext.id, !ext.enabled);
+      setStatus(`Extension "${ext.name}" ${ext.enabled ? "dinonaktifkan" : "diaktifkan"}.`);
+      await loadExtensionsAudit();
+    });
+
+    top.appendChild(meta);
+    top.appendChild(toggleBtn);
+
+    const badges = document.createElement("div");
+    badges.className = "badges";
+    badges.appendChild(createBadge(ext.enabled ? "Aktif" : "Nonaktif", ext.enabled ? "info" : "warn"));
+
+    const perms = ext.permissions || [];
+    const hosts = ext.hostPermissions || [];
+    const hasCookies = perms.includes("cookies");
+    const hasBroadHost = hosts.some((h) => BROAD_HOST_RE.test(h));
+    const otherRisky = perms.filter((p) => RISKY_EXT_PERMS.has(p) && p !== "cookies");
+
+    if (hasCookies) {
+      badges.appendChild(createBadge("Izin: cookies", "danger"));
+    }
+    if (hasBroadHost) {
+      badges.appendChild(createBadge("Akses: Semua Situs", "danger"));
+    }
+    for (const p of otherRisky.slice(0, 3)) {
+      badges.appendChild(createBadge(`Izin: ${p}`, "warn"));
+    }
+    if (!hasCookies && !hasBroadHost && otherRisky.length === 0) {
+      badges.appendChild(createBadge("Izin Terbatas", "ok"));
+    }
+
+    card.appendChild(top);
+    card.appendChild(badges);
+    container.appendChild(card);
+  }
 }
 
 async function loadProtectionSettings() {
@@ -532,10 +778,15 @@ async function addDomainToWhitelist(raw) {
 }
 
 async function refreshAll() {
-  showBanner("loading", "Memeriksa cookie, web storage, dan header keamanan...");
+  showBanner("loading", "Memeriksa cookie, web storage, header, dan ekstensi...");
   setStatus("Memuat ulang audit...");
   try {
-    await Promise.all([loadSiteAudit(), loadAllCookies(), loadProtectionSettings()]);
+    await Promise.all([
+      loadSiteAudit(),
+      loadAllCookies(),
+      loadExtensionsAudit(),
+      loadProtectionSettings()
+    ]);
     if (currentTab && currentTab.id) {
       chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
     }
@@ -608,6 +859,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btnRefresh").addEventListener("click", refreshAll);
   $("searchInput").addEventListener("input", applyAllFilter);
   $("filterSelect").addEventListener("change", applyAllFilter);
+
+  $("btnGroupView").addEventListener("click", () => {
+    groupByDomain = !groupByDomain;
+    $("btnGroupView").classList.toggle("active-tool", groupByDomain);
+    $("btnGroupView").textContent = groupByDomain ? "Daftar Cookie" : "Grup Domain";
+    applyAllFilter();
+  });
 
   $("btnClearSite").addEventListener("click", async () => {
     if (!siteCookies.length) return;

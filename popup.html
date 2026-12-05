@@ -16,7 +16,7 @@
       </svg>
       <div>
         <h1>Security Auditor</h1>
-        <p class="subtitle">Audit lokal cookie, storage &amp; header</p>
+        <p class="subtitle">Audit lokal cookie, storage, header &amp; ekstensi</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -28,6 +28,7 @@
   <nav class="tabs" role="tablist" aria-label="Mode Audit">
     <button class="tab-btn active" data-tab="site" role="tab" aria-selected="true" aria-controls="tab-site" id="tabBtnSite">Situs Aktif</button>
     <button class="tab-btn" data-tab="all" role="tab" aria-selected="false" aria-controls="tab-all" id="tabBtnAll">Semua Cookie</button>
+    <button class="tab-btn" data-tab="ext" role="tab" aria-selected="false" aria-controls="tab-ext" id="tabBtnExt">Ekstensi</button>
     <button class="tab-btn" data-tab="protect" role="tab" aria-selected="false" aria-controls="tab-protect" id="tabBtnProtect">Proteksi</button>
   </nav>
 
@@ -48,10 +49,11 @@
       </div>
 
       <div class="section-header">
-        <h2>Header Keamanan HTTP</h2>
+        <h2>Header Keamanan HTTP (klik untuk detail)</h2>
         <span class="meta-count" id="headerCount">0/6</span>
       </div>
       <div id="headersList" class="headers-grid"></div>
+      <div id="headerDetail" class="header-detail" hidden></div>
 
       <div class="section-header">
         <h2>Cookie Situs Ini (<span id="siteCookieCount">0</span>)</h2>
@@ -94,14 +96,39 @@
       </div>
 
       <div class="bulk-actions">
-        <button id="btnClearFiltered" class="btn-danger-sm" type="button">Hapus Hasil Filter</button>
-        <button id="btnExport" class="btn-secondary-sm" type="button">Export Laporan JSON</button>
+        <div class="bulk-left">
+          <button id="btnClearFiltered" class="btn-danger-sm" type="button">Hapus Filter</button>
+          <button id="btnGroupView" class="btn-tool" type="button">Grup Domain</button>
+        </div>
+        <button id="btnExport" class="btn-secondary-sm" type="button">Export JSON</button>
       </div>
 
       <div id="allCookiesList" class="cookie-list"></div>
     </section>
 
-    <!-- TAB 3: PROTECTION & WHITELIST -->
+    <!-- TAB 3: EXTENSIONS AUDIT -->
+    <section id="tab-ext" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnExt">
+      <div class="stats-row">
+        <div class="stat-cell">
+          <strong id="extTotal">0</strong>
+          <span>Ekstensi Aktif</span>
+        </div>
+        <div class="stat-cell warn">
+          <strong id="extCookieAccess">0</strong>
+          <span>Akses Cookie</span>
+        </div>
+        <div class="stat-cell danger">
+          <strong id="extBroadHost">0</strong>
+          <span>Akses Semua Situs</span>
+        </div>
+      </div>
+      <div class="section-header">
+        <h2>Audit Izin Ekstensi Terpasang</h2>
+      </div>
+      <div id="extensionsList" class="cookie-list"></div>
+    </section>
+
+    <!-- TAB 4: PROTECTION & WHITELIST -->
     <section id="tab-protect" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnProtect">
       <div class="setting-card">
         <div class="setting-row">

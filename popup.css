@@ -50,7 +50,7 @@
 }
 
 body {
-  width: 456px;
+  width: 468px;
   min-height: 540px;
   max-height: 600px;
   display: flex;
@@ -113,12 +113,18 @@ body {
   border-color: var(--accent);
 }
 
+.btn-tool.active-tool {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
 .tabs {
   display: flex;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 0 14px;
-  gap: 16px;
+  gap: 14px;
 }
 
 .tab-btn {
@@ -254,11 +260,19 @@ main {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
+  text-align: left;
   padding: 7px 9px;
   border-radius: 5px;
   background: var(--surface);
   border: 1px solid var(--border);
   font-size: 11px;
+  cursor: pointer;
+}
+
+.header-item:hover,
+.header-item.selected {
+  border-color: var(--accent);
 }
 
 .header-name {
@@ -281,6 +295,29 @@ main {
 .header-state.missing {
   background: var(--warn-bg);
   color: var(--warn);
+}
+
+.header-detail {
+  margin-top: 8px;
+  padding: 9px 11px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.header-detail strong {
+  display: block;
+  margin-bottom: 3px;
+}
+
+.header-detail code {
+  display: block;
+  margin-top: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .cookie-list {
@@ -308,6 +345,12 @@ main {
   font-weight: 600;
   font-size: 12px;
   word-break: break-all;
+}
+
+.ext-title {
+  font-weight: 700;
+  font-size: 13px;
+  word-break: break-word;
 }
 
 .cookie-domain {
@@ -426,7 +469,13 @@ main {
 .bulk-actions {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   margin-bottom: 10px;
+}
+
+.bulk-left {
+  display: flex;
+  gap: 6px;
 }
 
 .setting-card {

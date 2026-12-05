@@ -1,15 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Cookie & Security Auditor",
-  "version": "1.1.0",
-  "description": "Audit keamanan cookie, localStorage/sessionStorage, header HTTP, serta auto-clean cookie dengan whitelist secara lokal.",
+  "version": "1.2.0",
+  "description": "Audit keamanan cookie, localStorage/sessionStorage, header HTTP, ekstensi terpasang, serta auto-clean cookie secara lokal.",
   "permissions": [
     "cookies",
     "tabs",
     "activeTab",
     "webRequest",
     "storage",
-    "scripting"
+    "scripting",
+    "management"
   ],
   "host_permissions": [
     "<all_urls>"

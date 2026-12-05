@@ -11,13 +11,15 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
 ## Fitur Utama
 - **Situs Aktif**:
   - Cek protokol (`HTTPS` vs `HTTP`).
-  - Audit 6 header keamanan HTTP (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`).
+  - Audit 6 header keamanan HTTP (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`), dapat diklik untuk melihat nilai header dan penjelasan risikonya.
   - Skor keamanan situs (0-100).
   - Audit cookie situs aktif beserta flag `HttpOnly`, `Secure`, `SameSite`, dan penanda cookie indikasi sesi/token.
   - Audit `localStorage` & `sessionStorage` untuk mendeteksi token/JWT yang rentan terhadap XSS, beserta tombol hapus satuan atau bersihkan semua.
 - **Semua Cookie**:
   - Ringkasan total cookie, cookie tanpa `HttpOnly`, dan cookie tanpa `Secure`.
-  - Pencarian berdasarkan domain atau nama cookie, filter risiko, hapus hasil filter, dan **Export Laporan JSON** (nilai cookie/token tidak disertakan demi keamanan).
+  - Pencarian berdasarkan domain atau nama cookie, filter risiko, mode **Grup Domain** (hapus semua cookie per domain dalam 1 klik), hapus hasil filter, dan **Export Laporan JSON** (nilai cookie/token tidak disertakan demi keamanan).
+- **Ekstensi**:
+  - Audit seluruh extension yang terpasang di browser untuk mendeteksi izin berisiko (`cookies`, `webRequest`, `scripting`, `<all_urls>`), lengkap dengan tombol **Nonaktifkan / Aktifkan** langsung.
 - **Proteksi**:
   - **Auto-Clean Cookie saat Tab Ditutup**: otomatis menghapus cookie domain saat semua tab domain tersebut ditutup (kecuali domain di Whitelist).
   - **Badge Peringatan Ikon**: menampilkan tanda `!` di ikon toolbar jika situs memakai HTTP tanpa enkripsi atau memiliki cookie sesi tanpa `HttpOnly`.
