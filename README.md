@@ -2,6 +2,12 @@
 
 Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaudit keamanan cookie, `localStorage`/`sessionStorage`, header HTTP, serta membersihkan cookie otomatis pada browser berbasis Chromium (Google Chrome, Microsoft Edge, Brave).
 
+## Tampilan
+
+| Audit Situs Aktif | Kontrol Semua Cookie | Proteksi & Whitelist |
+| :---: | :---: | :---: |
+| ![Audit Situs Aktif](asset/image.png) | ![Semua Cookie](asset/image%20copy.png) | ![Proteksi & Whitelist](asset/image%20copy%202.png) |
+
 ## Fitur Utama
 - **Situs Aktif**:
   - Cek protokol (`HTTPS` vs `HTTP`).
@@ -17,8 +23,12 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
   - **Badge Peringatan Ikon**: menampilkan tanda `!` di ikon toolbar jika situs memakai HTTP tanpa enkripsi atau memiliki cookie sesi tanpa `HttpOnly`.
   - **Whitelist Domain**: daftar domain tepercaya agar tidak ikut terhapus oleh Auto-Clean.
 
-## Cara Memasang / Memperbarui di Chrome / Edge / Brave
-1. Buka `chrome://extensions` (atau `edge://extensions` / `brave://extensions`).
-2. Aktifkan **Developer mode** di pojok kanan atas.
-3. Jika baru memasang: klik **Load unpacked** dan pilih folder `d:\xampp\htdocs\keamanan\browser-audit-ext`.
-4. Jika sudah terpasang sebelumnya: klik tombol **Reload** pada kartu extension **Cookie & Security Auditor**.
+## Cara Memasang di Chrome / Edge / Brave
+1. Clone repositori ini atau download sebagai ZIP lalu ekstrak.
+2. Buka `chrome://extensions` (atau `edge://extensions` / `brave://extensions`).
+3. Aktifkan **Developer mode** di pojok kanan atas.
+4. Klik **Load unpacked** dan pilih folder hasil ekstrak (`browser-audit-ext`).
+5. Jika memperbarui dari versi sebelumnya, klik tombol **Reload** pada kartu extension.
+
+## Privasi
+Lihat [PRIVACY.md](PRIVACY.md) — seluruh proses audit berjalan secara lokal di perangkat Anda.
