@@ -154,7 +154,7 @@
   function isExactHostInList(hostname, list) {
     const host = (hostname || "").toLowerCase();
     if (!host) return false;
-    return (list || []).some((entry) => String(entry || "").trim().toLowerCase() === host);
+    return (list || []).some((entry) => typeof entry === "string" && entry.trim().toLowerCase() === host);
   }
 
   /**
@@ -282,12 +282,20 @@
 
   const MAX_TEMP_BLOCKED_HOSTS = 50;
 
+  function isValidHostname(host) {
+    if (typeof host !== "string") return false;
+    const h = host.trim().toLowerCase().replace(/^\.+/, "");
+    if (!h || h.length > 253) return false;
+    return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(h);
+  }
+
   function upsertLruHost(list, host, max = MAX_TEMP_BLOCKED_HOSTS) {
-    const clean = String(host || "").trim().toLowerCase().replace(/^\.+/, "");
+    const clean = typeof host === "string" ? host.trim().toLowerCase().replace(/^\.+/, "") : "";
     const next = (Array.isArray(list) ? list : [])
-      .map((h) => String(h || "").trim().toLowerCase())
-      .filter((h) => h && h !== clean);
-    if (clean) {
+      .filter((h) => isValidHostname(h))
+      .map((h) => h.trim().toLowerCase().replace(/^\.+/, ""))
+      .filter((h) => h !== clean);
+    if (isValidHostname(clean)) {
       next.unshift(clean);
     }
     if (next.length > max) {
@@ -359,7 +367,42 @@
   function isValidCspNonce(tok) {
     const m = /^'nonce-([A-Za-z0-9+/=_-]+)'$/.exec(tok || "");
     if (!m) return false;
-    return m[1].length >= 8;
+    return base64ByteLength(m[1]) > 0;
+  }
+
+  const CSP_SOURCE_LIST_DIRECTIVES = new Set([
+    "default-src", "script-src", "script-src-elem", "script-src-attr",
+    "style-src", "style-src-elem", "style-src-attr", "img-src", "connect-src",
+    "font-src", "object-src", "media-src", "frame-src", "child-src",
+    "worker-src", "manifest-src", "frame-ancestors", "base-uri", "form-action",
+    "navigate-to", "prefetch-src"
+  ]);
+
+  const CSP_SANDBOX_TOKENS = new Set([
+    "allow-downloads", "allow-forms", "allow-modals", "allow-orientation-lock",
+    "allow-pointer-lock", "allow-popups", "allow-popups-to-escape-sandbox",
+    "allow-presentation", "allow-same-origin", "allow-scripts",
+    "allow-top-navigation", "allow-top-navigation-by-user-activation",
+    "allow-top-navigation-to-custom-protocols"
+  ]);
+
+  function isValidCspDirective(dName, tokens) {
+    if (CSP_SOURCE_LIST_DIRECTIVES.has(dName)) {
+      return tokens.every(isValidCspSourceExpr);
+    }
+    if (dName === "upgrade-insecure-requests" || dName === "block-all-mixed-content") {
+      return tokens.length === 0;
+    }
+    if (dName === "sandbox") {
+      return tokens.every((t) => CSP_SANDBOX_TOKENS.has(t.toLowerCase()));
+    }
+    if (dName === "report-to") {
+      return tokens.length === 1 && /^[A-Za-z0-9_.-]+$/.test(tokens[0]);
+    }
+    if (dName === "report-uri") {
+      return tokens.length >= 1 && tokens.every((t) => /^[^\s;]+$/.test(t));
+    }
+    return true;
   }
 
   function isValidCspSourceExpr(tok) {
@@ -405,8 +448,8 @@
         return { status: "invalid", points: 0, maxPoints: 12, note: "Malformed CSP header" };
       }
       for (const dName of dirNames) {
-        if (!dirs[dName].every(isValidCspSourceExpr)) {
-          return { status: "invalid", points: 0, maxPoints: 12, note: `Malformed source expression in ${dName}` };
+        if (!isValidCspDirective(dName, dirs[dName])) {
+          return { status: "invalid", points: 0, maxPoints: 12, note: `Malformed directive or value in ${dName}` };
         }
       }
       const execDirs = dirs["script-src"] || dirs["default-src"];
@@ -658,6 +701,7 @@
   const api = {
     OFFICIAL_BRAND_DOMAINS,
     MAX_TEMP_BLOCKED_HOSTS,
+    isValidHostname,
     upsertLruHost,
     isDomainInList,
     isExactHostInList,

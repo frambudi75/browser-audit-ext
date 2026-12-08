@@ -1,6 +1,6 @@
 importScripts("threat.js");
 
-const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules, verifyDnrRulesMatch, upsertLruHost } = self.ThreatEngine;
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, isValidHostname, cookieMatchesHost, buildDynamicDnrRules, verifyDnrRulesMatch, upsertLruHost } = self.ThreatEngine;
 
 const SECURITY_HEADERS = [
   "content-security-policy",
@@ -70,8 +70,8 @@ async function getTempBlockedHosts() {
     if (raw === undefined) {
       return { ok: true, error: null, hosts: [] };
     }
-    if (!Array.isArray(raw)) {
-      const msg = "STORAGE_CORRUPT: sessionTempBlockedHosts is not a valid array";
+    if (!Array.isArray(raw) || raw.some((item) => !isValidHostname(item))) {
+      const msg = "STORAGE_CORRUPT: sessionTempBlockedHosts contains invalid entries";
       await logSecurityEvent("high", "STORAGE_CORRUPT", "-", msg);
       return { ok: false, error: msg, hosts: [] };
     }

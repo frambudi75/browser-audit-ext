@@ -1,4 +1,4 @@
-const test = require("node:test");
+﻿const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   MAX_TEMP_BLOCKED_HOSTS,
@@ -557,7 +557,7 @@ test("CSP semantics reject mixed 'none' and wildcard schemes, and preserve nonce
   // Case-sensitive nonce works
   const mixedCaseNonce = validateSecurityHeader(
     "content-security-policy",
-    "script-src 'nonce-AbCdEf123==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    "script-src 'nonce-AbCdEf1234==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
   assert.equal(mixedCaseNonce.status, "strong");
   assert.equal(mixedCaseNonce.points, 12);
@@ -656,6 +656,99 @@ test("storage read failure aborts temp blocklist write without wiping existing h
   assert.equal(addRes.ok, false);
   assert.equal(writeAttempted, false);
   assert.deepEqual(sessionStore.sessionTempBlockedHosts, ["existing-bad.xyz"]);
+
+  const syncRes = await sandbox.syncNetworkRules();
+  assert.equal(syncRes.ok, false);
+  assert.equal(dnrUpdateAttempted, false);
+});
+
+test("CSP supports non-source-list directives and rejects malformed nonce padding", () => {
+  const withReportTo = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'self'; report-to csp-reporting-endpoint; upgrade-insecure-requests; sandbox allow-scripts allow-same-origin"
+  );
+  assert.equal(withReportTo.status, "strong");
+
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'self'; sandbox allow-bogus").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'self'; upgrade-insecure-requests extra").status, "invalid");
+
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abc=defgh'").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abcdefgh==='").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abcdef=='").status, "strong");
+});
+
+test("session storage array with invalid elements is flagged as STORAGE_CORRUPT", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let writeAttempted = false;
+  let dnrUpdateAttempted = false;
+  let sessionStore = { sessionTempBlockedHosts: ["bad-domain.example", {}, null, 123] };
+  let localStore = { policyMode: "strict", customBlocklist: [], securityEvents: [] };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => ({ ...sessionStore }),
+        set: async () => { writeAttempted = true; },
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => { dnrUpdateAttempted = true; }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const addRes = await sandbox.addTempBlockedHost("another-bad.xyz");
+  assert.equal(addRes.ok, false);
+  assert.equal(writeAttempted, false);
+  assert.equal(localStore.securityEvents.some((e) => e.type === "STORAGE_CORRUPT"), true);
 
   const syncRes = await sandbox.syncNetworkRules();
   assert.equal(syncRes.ok, false);
