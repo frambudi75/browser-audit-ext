@@ -256,50 +256,129 @@
     return h === cookieHost || h.endsWith(`.${cookieHost}`);
   }
 
+  const SAFE_REFERRER_POLICIES = new Set([
+    "no-referrer",
+    "same-origin",
+    "strict-origin",
+    "strict-origin-when-cross-origin"
+  ]);
+
+  const PARTIAL_REFERRER_POLICIES = new Set([
+    "no-referrer-when-downgrade",
+    "origin",
+    "origin-when-cross-origin"
+  ]);
+
+  function parseCspDirectives(raw) {
+    const map = {};
+    for (const part of String(raw || "").split(";")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const tokens = trimmed.split(/\s+/);
+      const name = tokens[0].toLowerCase();
+      map[name] = tokens.slice(1).map((t) => t.toLowerCase());
+    }
+    return map;
+  }
+
+  function validateSecurityHeader(key, rawValue) {
+    const lowerKey = String(key || "").toLowerCase();
+    const hasHeader = typeof rawValue === "string";
+    const val = hasHeader ? rawValue.trim() : "";
+
+    if (lowerKey === "content-security-policy") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 12, note: "Header missing" };
+      if (!val) return { status: "weak", points: 0, maxPoints: 12, note: "Empty CSP header" };
+      const dirs = parseCspDirectives(val);
+      const execDirs = dirs["script-src"] || dirs["default-src"];
+      if (!execDirs) {
+        return { status: "weak", points: 4, maxPoints: 12, note: "Missing script-src and default-src directives" };
+      }
+      const hasUnsafe = execDirs.some(
+        (t) => t === "'unsafe-inline'" || t === "'unsafe-eval'" || t === "*"
+      );
+      if (hasUnsafe) {
+        return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline, unsafe-eval, or wildcard (*)" };
+      }
+      const bonus = dirs["object-src"] && dirs["frame-ancestors"] && dirs["base-uri"];
+      return {
+        status: "strong",
+        points: bonus ? 12 : 10,
+        maxPoints: 12,
+        note: bonus ? "Strong CSP directives" : "Valid script/default-src; consider adding object-src/frame-ancestors/base-uri"
+      };
+    }
+
+    if (lowerKey === "strict-transport-security") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 10, note: "Header missing" };
+      const match = /max-age=(\d+)/i.exec(val);
+      const maxAge = match ? Number(match[1]) : 0;
+      if (maxAge >= 15768000) {
+        return { status: "strong", points: 10, maxPoints: 10, note: `max-age=${maxAge} (>= 6 months)` };
+      }
+      if (maxAge > 0) {
+        return { status: "weak", points: 5, maxPoints: 10, note: `max-age=${maxAge} is below 6 months (15768000)` };
+      }
+      return { status: "weak", points: 0, maxPoints: 10, note: "Invalid or zero max-age" };
+    }
+
+    if (lowerKey === "x-frame-options") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 6, note: "Header missing" };
+      const upper = val.toUpperCase();
+      if (upper === "DENY" || upper === "SAMEORIGIN") {
+        return { status: "strong", points: 6, maxPoints: 6, note: `Valid (${upper})` };
+      }
+      return { status: "weak", points: 0, maxPoints: 6, note: "Invalid value (only DENY or SAMEORIGIN accepted)" };
+    }
+
+    if (lowerKey === "x-content-type-options") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 4, note: "Header missing" };
+      if (val.toLowerCase() === "nosniff") {
+        return { status: "strong", points: 4, maxPoints: 4, note: "Valid (nosniff)" };
+      }
+      return { status: "weak", points: 0, maxPoints: 4, note: "Invalid value (expected nosniff)" };
+    }
+
+    if (lowerKey === "referrer-policy") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 4, note: "Header missing" };
+      const tokens = val.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const effective = tokens[tokens.length - 1] || "";
+      if (SAFE_REFERRER_POLICIES.has(effective)) {
+        return { status: "strong", points: 4, maxPoints: 4, note: `Safe policy (${effective})` };
+      }
+      if (PARTIAL_REFERRER_POLICIES.has(effective)) {
+        return { status: "weak", points: 2, maxPoints: 4, note: `Moderate policy (${effective})` };
+      }
+      return { status: "weak", points: 0, maxPoints: 4, note: "Weak or unrecognized Referrer-Policy" };
+    }
+
+    if (lowerKey === "permissions-policy") {
+      if (!hasHeader) return { status: "missing", points: 0, maxPoints: 4, note: "Header missing" };
+      const directives = val.split(",").map((s) => s.trim()).filter(Boolean);
+      const validDirectives = directives.filter((d) => /^[a-z0-9-]+\s*=\s*\([^)]*\)$/i.test(d));
+      if (validDirectives.length > 0 && validDirectives.length === directives.length) {
+        return { status: "strong", points: 4, maxPoints: 4, note: `${validDirectives.length} valid directive(s)` };
+      }
+      return { status: "weak", points: 0, maxPoints: 4, note: "Empty or malformed Permissions-Policy directives" };
+    }
+
+    return { status: "missing", points: 0, maxPoints: 0, note: "Unknown header" };
+  }
+
   function scoreHeaderQuality(headerMap) {
     const h = headerMap || {};
+    const keys = [
+      "content-security-policy",
+      "strict-transport-security",
+      "x-frame-options",
+      "x-content-type-options",
+      "referrer-policy",
+      "permissions-policy"
+    ];
     let pts = 0;
-
-    // CSP (up to 12 pts)
-    if (typeof h["content-security-policy"] === "string") {
-      const csp = h["content-security-policy"].trim().toLowerCase();
-      if (csp) {
-        pts += csp.includes("unsafe-inline") || csp.includes("unsafe-eval") || csp.includes("*") ? 6 : 12;
-      }
+    for (const k of keys) {
+      pts += validateSecurityHeader(k, h[k]).points;
     }
-
-    // HSTS (up to 10 pts)
-    if (typeof h["strict-transport-security"] === "string") {
-      const hsts = h["strict-transport-security"].toLowerCase();
-      const match = /max-age=(\d+)/.exec(hsts);
-      const maxAge = match ? Number(match[1]) : 0;
-      if (maxAge >= 15768000) pts += 10;
-      else if (maxAge > 0) pts += 5;
-    }
-
-    // X-Frame-Options (up to 6 pts)
-    if (typeof h["x-frame-options"] === "string") {
-      const xfo = h["x-frame-options"].trim().toLowerCase();
-      if (xfo === "deny" || xfo === "sameorigin") pts += 6;
-      else if (xfo) pts += 3;
-    }
-
-    // X-Content-Type-Options (up to 4 pts)
-    if (typeof h["x-content-type-options"] === "string") {
-      if (h["x-content-type-options"].trim().toLowerCase() === "nosniff") pts += 4;
-    }
-
-    // Referrer-Policy (up to 4 pts)
-    if (typeof h["referrer-policy"] === "string" && h["referrer-policy"].trim()) {
-      const rp = h["referrer-policy"].trim().toLowerCase();
-      pts += rp === "unsafe-url" ? 1 : 4;
-    }
-
-    // Permissions-Policy (up to 4 pts)
-    if (typeof h["permissions-policy"] === "string" && h["permissions-policy"].trim()) {
-      pts += 4;
-    }
-
     return pts; // max 40
   }
 
@@ -323,6 +402,61 @@
     return Math.max(0, Math.min(100, score));
   }
 
+  function buildDynamicDnrRules(settings, trackerDomains, tempBlockedHosts) {
+    const cfg = settings || {};
+    const addRules = [];
+    let nextId = 1000;
+
+    const whitelist = Array.isArray(cfg.whitelistDomains) ? cfg.whitelistDomains : [];
+    if (cfg.networkBlockerEnabled && whitelist.length > 0 && Array.isArray(trackerDomains) && trackerDomains.length > 0) {
+      addRules.push({
+        id: nextId++,
+        priority: 2,
+        action: { type: "allow" },
+        condition: {
+          initiatorDomains: whitelist,
+          requestDomains: trackerDomains
+        }
+      });
+    }
+
+    const combinedBlock = new Set();
+    for (const dom of (cfg.customBlocklist || []).slice(0, 100)) {
+      const clean = String(dom || "").trim().toLowerCase().replace(/^\.+/, "");
+      if (clean) combinedBlock.add(clean);
+    }
+    for (const dom of (tempBlockedHosts || []).slice(0, 50)) {
+      const clean = String(dom || "").trim().toLowerCase().replace(/^\.+/, "");
+      if (clean) combinedBlock.add(clean);
+    }
+
+    for (const clean of combinedBlock) {
+      addRules.push({
+        id: nextId++,
+        priority: 10,
+        action: { type: "block" },
+        condition: {
+          urlFilter: `||${clean}^`,
+          resourceTypes: ["script", "xmlhttprequest", "image", "sub_frame", "ping"]
+        }
+      });
+      addRules.push({
+        id: nextId++,
+        priority: 10,
+        action: {
+          type: "redirect",
+          redirect: { extensionPath: "/warning.html" }
+        },
+        condition: {
+          urlFilter: `||${clean}^`,
+          resourceTypes: ["main_frame"]
+        }
+      });
+    }
+
+    return addRules;
+  }
+
   const api = {
     OFFICIAL_BRAND_DOMAINS,
     isDomainInList,
@@ -332,7 +466,9 @@
     assessUrlThreat,
     shouldBlockNavigation,
     cookieMatchesHost,
-    calculateSecurityScore
+    validateSecurityHeader,
+    calculateSecurityScore,
+    buildDynamicDnrRules
   };
 
   if (typeof module !== "undefined" && module.exports) {

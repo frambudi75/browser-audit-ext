@@ -44,3 +44,10 @@ Extension **Manifest V3** (100% lokal, tanpa mengirim data keluar) untuk mengaud
 
 ## Privasi
 Lihat [PRIVACY.md](PRIVACY.md) — seluruh proses audit berjalan secara lokal di perangkat Anda.
+
+## Catatan Skor Keamanan (0–100)
+Skor pada tab **Situs Aktif** menilai konfigurasi teknis halaman (bukan jaminan bahwa situs bebas phishing/malware):
+- **Protokol HTTPS**: maks 30 poin.
+- **Kualitas Header Keamanan HTTP**: maks 40 poin (`CSP` 12, `HSTS` 10, `X-Frame-Options` 6, `X-Content-Type-Options` 4, `Referrer-Policy` 4, `Permissions-Policy` 4).
+- **Flag Cookie (`HttpOnly` + `Secure`)**: maks 30 poin (baseline netral 15 poin jika situs tidak menyimpan cookie).
+- **Penalti**: -10 poin jika terdeteksi JWT di `localStorage`/`sessionStorage`, -10 poin jika ada skrip pihak ketiga `HTTP` (*mixed content*).

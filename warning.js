@@ -34,6 +34,7 @@ document.addEventListener("DOMContentLoaded", () => {
           await chrome.storage.session.set({ sessionAllowlist: list });
         }
       }
+      await chrome.runtime.sendMessage({ type: "ALLOW_SESSION_HOST", host }).catch(() => {});
       window.location.href = target;
     } catch (_) {}
   });

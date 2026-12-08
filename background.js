@@ -1,6 +1,6 @@
 importScripts("threat.js");
 
-const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost } = self.ThreatEngine;
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules } = self.ThreatEngine;
 
 const SECURITY_HEADERS = [
   "content-security-policy",
@@ -16,6 +16,7 @@ const SENSITIVE_NAME_RE = /session|sess|token|auth|sid|jwt|csrf|xsrf|login|secre
 const memoryHeaders = new Map();
 const memoryTabUrls = new Map();
 const loggedWarningHosts = new Set();
+const recentNavChecks = new Map();
 
 const DEFAULT_SETTINGS = {
   policyMode: "balanced", // "balanced" | "strict" | "custom"
@@ -57,6 +58,36 @@ const TRACKER_DOMAINS = [
 
 let eventLogQueue = Promise.resolve();
 
+async function getTempBlockedHosts() {
+  if (!chrome.storage || !chrome.storage.session) return [];
+  try {
+    const res = await chrome.storage.session.get({ sessionTempBlockedHosts: [] });
+    return Array.isArray(res.sessionTempBlockedHosts) ? res.sessionTempBlockedHosts : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function addTempBlockedHost(host) {
+  if (!chrome.storage || !chrome.storage.session || !host) return;
+  try {
+    const list = await getTempBlockedHosts();
+    if (!list.includes(host)) {
+      list.push(host);
+      await chrome.storage.session.set({ sessionTempBlockedHosts: list });
+    }
+  } catch (_) {}
+}
+
+async function removeTempBlockedHost(host) {
+  if (!chrome.storage || !chrome.storage.session || !host) return;
+  try {
+    const list = await getTempBlockedHosts();
+    const next = list.filter((h) => h !== host.toLowerCase());
+    await chrome.storage.session.set({ sessionTempBlockedHosts: next });
+  } catch (_) {}
+}
+
 async function syncNetworkRules() {
   if (!chrome.declarativeNetRequest) {
     const status = { ok: false, error: "declarativeNetRequest API unavailable.", ruleCount: 0, updatedAt: Date.now() };
@@ -74,48 +105,8 @@ async function syncNetworkRules() {
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
-    const addRules = [];
-    let nextId = 1000;
-
-    // Scope whitelist allow rules strictly to tracker domains (priority 2 > static tracker 1, < customBlocklist 10).
-    if (settings.networkBlockerEnabled && settings.whitelistDomains.length > 0) {
-      addRules.push({
-        id: nextId++,
-        priority: 2,
-        action: { type: "allow" },
-        condition: {
-          initiatorDomains: settings.whitelistDomains,
-          requestDomains: TRACKER_DOMAINS
-        }
-      });
-    }
-
-    // Custom blocklist rules block subresources and redirect main_frame navigations before leaving the browser.
-    for (const dom of settings.customBlocklist.slice(0, 100)) {
-      const clean = String(dom || "").trim().toLowerCase().replace(/^\.+/, "");
-      if (!clean) continue;
-      addRules.push({
-        id: nextId++,
-        priority: 10,
-        action: { type: "block" },
-        condition: {
-          urlFilter: `||${clean}^`,
-          resourceTypes: ["script", "xmlhttprequest", "image", "sub_frame", "ping"]
-        }
-      });
-      addRules.push({
-        id: nextId++,
-        priority: 10,
-        action: {
-          type: "redirect",
-          redirect: { extensionPath: "/warning.html" }
-        },
-        condition: {
-          urlFilter: `||${clean}^`,
-          resourceTypes: ["main_frame"]
-        }
-      });
-    }
+    const tempBlocked = await getTempBlockedHosts();
+    const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempBlocked);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
     const status = { ok: true, error: null, ruleCount: addRules.length, updatedAt: Date.now() };
@@ -335,6 +326,13 @@ async function runSmartAutoCleanForUrl(closedUrl, excludeTabId) {
 async function checkAndProtectNavigation(tabId, url, previousUrl) {
   if (!url || !/^https?:\/\//i.test(url)) return;
 
+  const prev = recentNavChecks.get(tabId);
+  const now = Date.now();
+  if (prev && prev.url === url && now - prev.at < 1500) {
+    return;
+  }
+  recentNavChecks.set(tabId, { url, at: now });
+
   const settings = await getSettings();
   if (!settings.phishingGuardEnabled) return;
 
@@ -352,6 +350,9 @@ async function checkAndProtectNavigation(tabId, url, previousUrl) {
 
   if (shouldBlockNavigation(threat, settings.policyMode)) {
     await logSecurityEvent(threat.level, "PHISHING_BLOCK", host, threat.reasons.join(" "));
+    // Register DNR rule so future requests/reloads to this phishing host are blocked at the network layer.
+    await addTempBlockedHost(host);
+    await syncNetworkRules();
 
     // Give the warning page a safe place to return to, so "Back" never re-opens the blocked URL.
     let backUrl = "";
@@ -447,6 +448,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   const closedUrl = await getTabUrl(tabId);
   memoryHeaders.delete(tabId);
   memoryTabUrls.delete(tabId);
+  recentNavChecks.delete(tabId);
 
   if (chrome.storage && chrome.storage.session) {
     try {
@@ -485,6 +487,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     syncNetworkRules()
       .then((status) => sendResponse(status))
       .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : "Sync failed" }));
+    return true;
+  }
+
+  if (message.type === "ALLOW_SESSION_HOST" && message.host) {
+    removeTempBlockedHost(message.host)
+      .then(() => syncNetworkRules())
+      .then((status) => sendResponse(status))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 

@@ -608,8 +608,9 @@ function renderHeaders(headerMap) {
   let presentCount = 0;
 
   for (const h of EXPECTED_HEADERS) {
-    const present = headerMap && headerMap[h.key] !== undefined;
-    if (present) presentCount++;
+    const rawVal = headerMap ? headerMap[h.key] : undefined;
+    const check = window.ThreatEngine.validateSecurityHeader(h.key, rawVal);
+    if (check.status === "strong") presentCount++;
 
     const item = document.createElement("button");
     item.type = "button";
@@ -620,10 +621,14 @@ function renderHeaders(headerMap) {
     name.textContent = h.label;
 
     const state = document.createElement("span");
-    state.className = `header-state ${present ? "ok" : "missing"}`;
-    state.textContent = present
-      ? (currentLang === "en" ? "Present" : "Ada")
-      : (currentLang === "en" ? "Missing" : "Tidak ada");
+    state.className = `header-state ${check.status === "strong" ? "ok" : "missing"}`;
+    if (check.status === "strong") {
+      state.textContent = currentLang === "en" ? "Strong" : "Kuat";
+    } else if (check.status === "weak") {
+      state.textContent = currentLang === "en" ? "Weak" : "Lemah";
+    } else {
+      state.textContent = currentLang === "en" ? "Missing" : "Tidak ada";
+    }
 
     item.appendChild(name);
     item.appendChild(state);
@@ -640,15 +645,15 @@ function renderHeaders(headerMap) {
       detailBox.textContent = "";
 
       const title = document.createElement("strong");
-      title.textContent = `${h.label} (${present ? (currentLang === "en" ? "Present" : "Terpasang") : (currentLang === "en" ? "Missing" : "Belum Terpasang")})`;
+      title.textContent = `${h.label} (${check.points}/${check.maxPoints} pts — ${check.note})`;
       const desc = document.createElement("span");
       desc.textContent = currentLang === "en" ? h.descEn : h.descId;
       detailBox.appendChild(title);
       detailBox.appendChild(desc);
 
-      if (present) {
+      if (typeof rawVal === "string") {
         const val = document.createElement("code");
-        val.textContent = headerMap[h.key] || "(empty value)";
+        val.textContent = rawVal || "(empty value)";
         detailBox.appendChild(val);
       }
       detailBox.hidden = false;

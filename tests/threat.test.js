@@ -6,7 +6,9 @@ const {
   cookieMatchesHost,
   getRegistrableDomain,
   isExactHostInList,
-  calculateSecurityScore
+  validateSecurityHeader,
+  calculateSecurityScore,
+  buildDynamicDnrRules
 } = require("../threat.js");
 
 const balanced = { policyMode: "balanced", whitelistDomains: [], customBlocklist: [] };
@@ -210,7 +212,46 @@ test("security score evaluates header quality and 0-cookie baseline", () => {
 
   const strongScore = calculateSecurityScore(true, strongHeaders, [], [], []);
   const weakScore = calculateSecurityScore(true, weakHeaders, [], [], []);
-  // 30 (HTTPS) + 40 (strong headers) + 15 (neutral 0-cookie baseline) = 85
-  assert.equal(strongScore, 85);
+  // 30 (HTTPS) + 38 (strong headers without object-src/frame-ancestors/base-uri) + 15 (neutral 0-cookie baseline) = 83
+  assert.equal(strongScore, 83);
   assert.ok(weakScore < strongScore);
+});
+
+test("strict header validation checks actual directive values", () => {
+  assert.equal(validateSecurityHeader("x-frame-options", "DENY").status, "strong");
+  assert.equal(validateSecurityHeader("x-frame-options", "ALLOWALL").status, "weak");
+  assert.equal(validateSecurityHeader("x-frame-options", "ALLOWALL").points, 0);
+
+  assert.equal(validateSecurityHeader("referrer-policy", "no-referrer, strict-origin").status, "strong");
+  assert.equal(validateSecurityHeader("referrer-policy", "unsafe-url").points, 0);
+
+  assert.equal(validateSecurityHeader("permissions-policy", "camera=(), geolocation=()").status, "strong");
+  assert.equal(validateSecurityHeader("permissions-policy", "not-a-valid-policy").status, "weak");
+
+  assert.equal(
+    validateSecurityHeader("content-security-policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'").points,
+    12
+  );
+  assert.equal(validateSecurityHeader("content-security-policy", "upgrade-insecure-requests").status, "weak");
+});
+
+test("DNR rule builder keeps custom blocklist and temp phishing hosts above whitelist", () => {
+  const rules = buildDynamicDnrRules(
+    {
+      networkBlockerEnabled: true,
+      whitelistDomains: ["example.com", "evil.xyz"],
+      customBlocklist: ["evil.xyz"]
+    },
+    ["google-analytics.com"],
+    ["phish-login.top"]
+  );
+
+  const allowRule = rules.find((r) => r.action.type === "allow");
+  assert.ok(allowRule);
+  assert.equal(allowRule.priority, 2);
+  assert.deepEqual(allowRule.condition.requestDomains, ["google-analytics.com"]);
+
+  const redirectRules = rules.filter((r) => r.action.type === "redirect");
+  assert.equal(redirectRules.length, 2);
+  assert.ok(redirectRules.every((r) => r.priority === 10 && r.action.redirect.extensionPath === "/warning.html"));
 });
