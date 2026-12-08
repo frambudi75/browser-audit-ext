@@ -290,16 +290,21 @@ test("CSP parser handles duplicate directives, nonces, hashes, and malformed inp
   // 'unsafe-inline' is ignored by browsers when nonce or sha256 hash is present.
   const withNonce = validateSecurityHeader(
     "content-security-policy",
-    "script-src 'nonce-abc123' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    "script-src 'nonce-abc12345' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
   assert.equal(withNonce.status, "strong");
   assert.equal(withNonce.points, 12);
 
   const withHash = validateSecurityHeader(
     "content-security-policy",
-    "script-src 'sha256-xyz987==' 'unsafe-inline'"
+    "script-src 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' 'unsafe-inline'"
   );
   assert.equal(withHash.status, "strong");
+
+  // Wrong-length or invalid Base64 CSP hashes must be rejected as invalid
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'sha256-xyz987=='").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'sha384-short'").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'sha512-short'").status, "invalid");
 
   // Malformed CSP
   assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").status, "invalid");
@@ -567,6 +572,11 @@ test("canonical DNR verifier detects excludedResourceTypes and other condition f
   const extraBool = JSON.parse(JSON.stringify(expected));
   extraBool[0].condition.isUrlFilterCaseSensitive = false;
   assert.equal(verifyDnrRulesMatch(expected, extraBool).ok, false);
+
+  // Ordered arrays (e.g. modifyHeaders.requestHeaders) must preserve order
+  const modA = [{ id: 1, priority: 1, action: { type: "modifyHeaders", requestHeaders: [{ header: "A", operation: "set", value: "1" }, { header: "B", operation: "set", value: "2" }] }, condition: { urlFilter: "||a.com^", resourceTypes: ["script", "xmlhttprequest"] } }];
+  const modB = [{ id: 1, priority: 1, action: { type: "modifyHeaders", requestHeaders: [{ header: "B", operation: "set", value: "2" }, { header: "A", operation: "set", value: "1" }] }, condition: { urlFilter: "||a.com^", resourceTypes: ["xmlhttprequest", "script"] } }];
+  assert.equal(verifyDnrRulesMatch(modA, modB).ok, false);
 });
 
 test("storage read failure aborts temp blocklist write without wiping existing hosts", async () => {
@@ -576,6 +586,7 @@ test("storage read failure aborts temp blocklist write without wiping existing h
   const threatEngine = require("../threat.js");
 
   let writeAttempted = false;
+  let dnrUpdateAttempted = false;
   let sessionStore = { sessionTempBlockedHosts: ["existing-bad.xyz"] };
   let localStore = { policyMode: "strict", customBlocklist: [], securityEvents: [] };
 
@@ -603,7 +614,9 @@ test("storage read failure aborts temp blocklist write without wiping existing h
     declarativeNetRequest: {
       updateEnabledRulesets: async () => {},
       getDynamicRules: async () => [],
-      updateDynamicRules: async () => {}
+      updateDynamicRules: async () => {
+        dnrUpdateAttempted = true;
+      }
     },
     webRequest: { onHeadersReceived: { addListener: () => {} } },
     webNavigation: { onBeforeNavigate: { addListener: () => {} } },
@@ -646,4 +659,88 @@ test("storage read failure aborts temp blocklist write without wiping existing h
 
   const syncRes = await sandbox.syncNetworkRules();
   assert.equal(syncRes.ok, false);
+  assert.equal(dnrUpdateAttempted, false);
+});
+
+test("corrupt non-array session storage is flagged as STORAGE_CORRUPT and never overwritten", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let writeAttempted = false;
+  let dnrUpdateAttempted = false;
+  let sessionStore = { sessionTempBlockedHosts: { corrupt: true } };
+  let localStore = { policyMode: "strict", customBlocklist: [], securityEvents: [] };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => ({ ...sessionStore }),
+        set: async (obj) => {
+          writeAttempted = true;
+          sessionStore = { ...sessionStore, ...obj };
+        },
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => {
+        dnrUpdateAttempted = true;
+      }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const addRes = await sandbox.addTempBlockedHost("new-bad.xyz");
+  assert.equal(addRes.ok, false);
+  assert.equal(writeAttempted, false);
+  assert.equal(localStore.securityEvents.some((e) => e.type === "STORAGE_CORRUPT"), true);
+
+  const syncRes = await sandbox.syncNetworkRules();
+  assert.equal(syncRes.ok, false);
+  assert.equal(dnrUpdateAttempted, false);
 });

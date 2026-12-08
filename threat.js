@@ -336,6 +336,32 @@
     });
   }
 
+  function base64ByteLength(b64) {
+    // Support standard Base64 and Base64URL without Node-only Buffer so it runs in browser + Node.
+    const std = String(b64 || "").replace(/-/g, "+").replace(/_/g, "/");
+    if (!std || /[^A-Za-z0-9+/=]/.test(std)) return -1;
+    const eqIdx = std.indexOf("=");
+    if (eqIdx !== -1 && !/^=+$/.test(std.slice(eqIdx))) return -1;
+    const padLen = eqIdx === -1 ? (4 - (std.length % 4)) % 4 : std.length - eqIdx;
+    if (padLen > 2) return -1;
+    const padded = eqIdx === -1 ? std + "=".repeat(padLen) : std;
+    if (padded.length % 4 !== 0) return -1;
+    return (padded.length / 4) * 3 - padLen;
+  }
+
+  function isValidCspHash(tok) {
+    const m = /^'sha(256|384|512)-([A-Za-z0-9+/=_-]+)'$/.exec(tok || "");
+    if (!m) return false;
+    const expectedBytes = m[1] === "256" ? 32 : m[1] === "384" ? 48 : 64;
+    return base64ByteLength(m[2]) === expectedBytes;
+  }
+
+  function isValidCspNonce(tok) {
+    const m = /^'nonce-([A-Za-z0-9+/=_-]+)'$/.exec(tok || "");
+    if (!m) return false;
+    return m[1].length >= 8;
+  }
+
   function isValidCspSourceExpr(tok) {
     if (!tok) return false;
     const lower = tok.toLowerCase();
@@ -351,8 +377,7 @@
     ) {
       return true;
     }
-    if (/^'nonce-[A-Za-z0-9+/=_-]+'$/.test(tok)) return true;
-    if (/^'sha(256|384|512)-[A-Za-z0-9+/=_-]+'$/.test(tok)) return true;
+    if (isValidCspNonce(tok) || isValidCspHash(tok)) return true;
     if (tok.startsWith("'")) return false; // unknown or malformed quoted keyword
     if (/^[a-z][a-z0-9+.-]*:$/.test(lower)) return true; // scheme-source e.g. https:, data:
     if (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/.test(lower)) return true;
@@ -388,9 +413,7 @@
       if (!execDirs || execDirs.length === 0) {
         return { status: "weak", points: 4, maxPoints: 12, note: "Missing or empty script-src/default-src" };
       }
-      const hasNonceOrHash = execDirs.some(
-        (t) => /^'nonce-[A-Za-z0-9+/=_-]+'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/=_-]+'$/.test(t)
-      );
+      const hasNonceOrHash = execDirs.some((t) => isValidCspNonce(t) || isValidCspHash(t));
       const loweredExec = execDirs.map((t) => t.toLowerCase());
       const hasUnsafeInline = loweredExec.includes("'unsafe-inline'") && !hasNonceOrHash;
       const hasUnsafeEvalOrWildcard = loweredExec.some((t) => t === "'unsafe-eval'" || t === "*");
@@ -575,19 +598,38 @@
     return addRules;
   }
 
-  function canonicalizeDnrValue(val) {
+  const UNORDERED_DNR_ARRAY_KEYS = new Set([
+    "resourceTypes",
+    "excludedResourceTypes",
+    "initiatorDomains",
+    "excludedInitiatorDomains",
+    "requestDomains",
+    "excludedRequestDomains",
+    "domains",
+    "excludedDomains",
+    "requestMethods",
+    "excludedRequestMethods",
+    "tabIds",
+    "excludedTabIds"
+  ]);
+
+  function canonicalizeDnrValue(val, keyName) {
     if (Array.isArray(val)) {
-      return val.map(canonicalizeDnrValue).sort((a, b) => {
-        const sa = JSON.stringify(a);
-        const sb = JSON.stringify(b);
-        return sa < sb ? -1 : sa > sb ? 1 : 0;
-      });
+      const mapped = val.map((item) => canonicalizeDnrValue(item, null));
+      if (keyName && UNORDERED_DNR_ARRAY_KEYS.has(keyName)) {
+        return mapped.sort((a, b) => {
+          const sa = JSON.stringify(a);
+          const sb = JSON.stringify(b);
+          return sa < sb ? -1 : sa > sb ? 1 : 0;
+        });
+      }
+      return mapped;
     }
     if (val && typeof val === "object") {
       const out = {};
       for (const k of Object.keys(val).sort()) {
         if (val[k] !== undefined) {
-          out[k] = canonicalizeDnrValue(val[k]);
+          out[k] = canonicalizeDnrValue(val[k], k);
         }
       }
       return out;

@@ -65,9 +65,17 @@ async function getTempBlockedHosts() {
     return { ok: false, error: "chrome.storage.session unavailable", hosts: [] };
   }
   try {
-    const res = await chrome.storage.session.get({ sessionTempBlockedHosts: [] });
-    const hosts = Array.isArray(res.sessionTempBlockedHosts) ? res.sessionTempBlockedHosts : [];
-    return { ok: true, error: null, hosts };
+    const res = await chrome.storage.session.get("sessionTempBlockedHosts");
+    const raw = res ? res.sessionTempBlockedHosts : undefined;
+    if (raw === undefined) {
+      return { ok: true, error: null, hosts: [] };
+    }
+    if (!Array.isArray(raw)) {
+      const msg = "STORAGE_CORRUPT: sessionTempBlockedHosts is not a valid array";
+      await logSecurityEvent("high", "STORAGE_CORRUPT", "-", msg);
+      return { ok: false, error: msg, hosts: [] };
+    }
+    return { ok: true, error: null, hosts: raw };
   } catch (err) {
     const errorMsg = err && err.message ? err.message : "unknown";
     await logSecurityEvent("high", "STORAGE_ERROR", "-", `Failed to read session storage: ${errorMsg}`);
