@@ -1,6 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
+  MAX_TEMP_BLOCKED_HOSTS,
+  upsertLruHost,
   assessUrlThreat,
   shouldBlockNavigation,
   cookieMatchesHost,
@@ -254,4 +256,149 @@ test("DNR rule builder keeps custom blocklist and temp phishing hosts above whit
   const redirectRules = rules.filter((r) => r.action.type === "redirect");
   assert.equal(redirectRules.length, 2);
   assert.ok(redirectRules.every((r) => r.priority === 10 && r.action.redirect.extensionPath === "/warning.html"));
+});
+
+test("LRU temporary blocklist keeps newest 50 hosts so #51 is always protected", () => {
+  let list = [];
+  for (let i = 1; i <= 55; i++) {
+    list = upsertLruHost(list, `phish-${i}.xyz`);
+  }
+  assert.equal(list.length, MAX_TEMP_BLOCKED_HOSTS);
+  assert.equal(list[0], "phish-55.xyz");
+  assert.equal(list.includes("phish-1.xyz"), false);
+
+  const rules = buildDynamicDnrRules({ customBlocklist: [] }, [], list);
+  const hasNewest = rules.some((r) => r.condition.urlFilter === "||phish-55.xyz^");
+  assert.equal(hasNewest, true);
+});
+
+test("CSP parser handles duplicate directives, nonces, hashes, and malformed input", () => {
+  // Duplicate directive: first occurrence wins per W3C CSP spec.
+  const dupFirstStrong = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'self'; script-src 'unsafe-inline'"
+  );
+  assert.equal(dupFirstStrong.status, "strong");
+
+  const dupFirstWeak = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'unsafe-inline'; script-src 'self'"
+  );
+  assert.equal(dupFirstWeak.status, "weak");
+
+  // 'unsafe-inline' is ignored by browsers when nonce or sha256 hash is present.
+  const withNonce = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'nonce-abc123' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+  );
+  assert.equal(withNonce.status, "strong");
+  assert.equal(withNonce.points, 12);
+
+  const withHash = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'sha256-xyz987==' 'unsafe-inline'"
+  );
+  assert.equal(withHash.status, "strong");
+
+  // Malformed CSP
+  assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").status, "weak");
+  assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").points, 0);
+});
+
+test("Permissions-Policy rejects unknown features and invalid allowlists", () => {
+  assert.equal(validateSecurityHeader("permissions-policy", "unknown-xyz=()").status, "weak");
+  assert.equal(validateSecurityHeader("permissions-policy", "camera=(bad-token)").status, "weak");
+  assert.equal(
+    validateSecurityHeader("permissions-policy", "camera=(), microphone=(self \"https://app.example.com\")").status,
+    "strong"
+  );
+});
+
+test("DNR sync serialization and storage failure handling with mocked chrome API", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let dynamicRules = [];
+  let localStore = {
+    policyMode: "strict",
+    networkBlockerEnabled: true,
+    whitelistDomains: ["trusted.com"],
+    customBlocklist: ["evil.xyz"],
+    securityEvents: []
+  };
+  let failStorageWrite = false;
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => {
+          if (failStorageWrite) throw new Error("Quota exceeded");
+          localStore = { ...localStore, ...obj };
+        }
+      },
+      session: {
+        get: async (defaults) => ({ ...defaults }),
+        set: async () => {},
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => dynamicRules,
+      updateDynamicRules: async ({ removeRuleIds, addRules }) => {
+        const removeSet = new Set(removeRuleIds || []);
+        dynamicRules = dynamicRules.filter((r) => !removeSet.has(r.id)).concat(addRules || []);
+      }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const [r1, r2] = await Promise.all([sandbox.syncNetworkRules(), sandbox.syncNetworkRules()]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.actualRules, r2.expectedRules);
+  assert.equal(dynamicRules.length, 3); // 1 allow + 2 customBlocklist rules
+
+  failStorageWrite = true;
+  await assert.doesNotReject(() => sandbox.addTempBlockedHost("new-phish.xyz"));
 });

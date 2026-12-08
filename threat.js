@@ -269,6 +269,34 @@
     "origin-when-cross-origin"
   ]);
 
+  const KNOWN_PERMISSIONS_FEATURES = new Set([
+    "accelerometer", "ambient-light-sensor", "autoplay", "battery", "browsing-topics",
+    "camera", "clipboard-read", "clipboard-write", "display-capture", "document-domain",
+    "encrypted-media", "execution-while-not-rendered", "execution-while-out-of-viewport",
+    "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "identity-credentials-get",
+    "idle-detection", "interest-cohort", "local-fonts", "magnetometer", "microphone",
+    "midi", "otp-credentials", "payment", "picture-in-picture", "publickey-credentials-create",
+    "publickey-credentials-get", "screen-wake-lock", "serial", "speaker-selection",
+    "storage-access", "usb", "web-share", "window-management", "xr-spatial-tracking"
+  ]);
+
+  const MAX_TEMP_BLOCKED_HOSTS = 50;
+
+  function upsertLruHost(list, host, max = MAX_TEMP_BLOCKED_HOSTS) {
+    const clean = String(host || "").trim().toLowerCase().replace(/^\.+/, "");
+    const next = (Array.isArray(list) ? list : [])
+      .map((h) => String(h || "").trim().toLowerCase())
+      .filter((h) => h && h !== clean);
+    if (clean) {
+      next.unshift(clean);
+    }
+    if (next.length > max) {
+      next.length = max;
+    }
+    return next;
+  }
+
+  // Per W3C CSP spec, the first occurrence of a duplicate directive wins.
   function parseCspDirectives(raw) {
     const map = {};
     for (const part of String(raw || "").split(";")) {
@@ -276,9 +304,20 @@
       if (!trimmed) continue;
       const tokens = trimmed.split(/\s+/);
       const name = tokens[0].toLowerCase();
-      map[name] = tokens.slice(1).map((t) => t.toLowerCase());
+      if (!/^[a-z0-9-]+$/.test(name)) continue;
+      if (!(name in map)) {
+        map[name] = tokens.slice(1).map((t) => t.toLowerCase());
+      }
     }
     return map;
+  }
+
+  function isValidPermissionsAllowlist(inner) {
+    const trimmed = String(inner || "").trim();
+    if (!trimmed) return true; // empty () means disabled for all origins
+    if (trimmed === "*") return true;
+    const items = trimmed.split(/\s+/);
+    return items.every((tok) => tok === "self" || /^"https?:\/\/[^"\s]+"$/i.test(tok));
   }
 
   function validateSecurityHeader(key, rawValue) {
@@ -290,22 +329,33 @@
       if (!hasHeader) return { status: "missing", points: 0, maxPoints: 12, note: "Header missing" };
       if (!val) return { status: "weak", points: 0, maxPoints: 12, note: "Empty CSP header" };
       const dirs = parseCspDirectives(val);
+      const dirNames = Object.keys(dirs);
+      if (dirNames.length === 0) {
+        return { status: "weak", points: 0, maxPoints: 12, note: "Malformed CSP header" };
+      }
       const execDirs = dirs["script-src"] || dirs["default-src"];
-      if (!execDirs) {
-        return { status: "weak", points: 4, maxPoints: 12, note: "Missing script-src and default-src directives" };
+      if (!execDirs || execDirs.length === 0) {
+        return { status: "weak", points: 4, maxPoints: 12, note: "Missing or empty script-src/default-src" };
       }
-      const hasUnsafe = execDirs.some(
-        (t) => t === "'unsafe-inline'" || t === "'unsafe-eval'" || t === "*"
+      const hasNonceOrHash = execDirs.some(
+        (t) => /^'nonce-[a-z0-9+/=_-]+'$/.test(t) || /^'sha(256|384|512)-[a-z0-9+/=_-]+'$/.test(t)
       );
-      if (hasUnsafe) {
-        return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline, unsafe-eval, or wildcard (*)" };
+      const hasUnsafeInline = execDirs.includes("'unsafe-inline'") && !hasNonceOrHash;
+      const hasUnsafeEvalOrWildcard = execDirs.some((t) => t === "'unsafe-eval'" || t === "*");
+      if (hasUnsafeInline || hasUnsafeEvalOrWildcard) {
+        return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline (without nonce/hash), unsafe-eval, or wildcard (*)" };
       }
-      const bonus = dirs["object-src"] && dirs["frame-ancestors"] && dirs["base-uri"];
+      const objectOk = Array.isArray(dirs["object-src"]) && dirs["object-src"].includes("'none'");
+      const frameOk = Array.isArray(dirs["frame-ancestors"]) && dirs["frame-ancestors"].length > 0 && !dirs["frame-ancestors"].includes("*");
+      const baseOk = Array.isArray(dirs["base-uri"]) && (dirs["base-uri"].includes("'none'") || dirs["base-uri"].includes("'self'"));
+      const bonus = objectOk && frameOk && baseOk;
       return {
         status: "strong",
         points: bonus ? 12 : 10,
         maxPoints: 12,
-        note: bonus ? "Strong CSP directives" : "Valid script/default-src; consider adding object-src/frame-ancestors/base-uri"
+        note: bonus
+          ? "Strong CSP directives (object-src/frame-ancestors/base-uri hardened)"
+          : "Valid script/default-src; harden object-src 'none', frame-ancestors, and base-uri"
       };
     }
 
@@ -355,11 +405,25 @@
     if (lowerKey === "permissions-policy") {
       if (!hasHeader) return { status: "missing", points: 0, maxPoints: 4, note: "Header missing" };
       const directives = val.split(",").map((s) => s.trim()).filter(Boolean);
-      const validDirectives = directives.filter((d) => /^[a-z0-9-]+\s*=\s*\([^)]*\)$/i.test(d));
-      if (validDirectives.length > 0 && validDirectives.length === directives.length) {
-        return { status: "strong", points: 4, maxPoints: 4, note: `${validDirectives.length} valid directive(s)` };
+      if (directives.length === 0) {
+        return { status: "weak", points: 0, maxPoints: 4, note: "Empty Permissions-Policy" };
       }
-      return { status: "weak", points: 0, maxPoints: 4, note: "Empty or malformed Permissions-Policy directives" };
+      let validCount = 0;
+      for (const d of directives) {
+        const m = /^([a-z0-9-]+)\s*=\s*\(([^)]*)\)$/i.exec(d);
+        if (!m) {
+          return { status: "weak", points: 0, maxPoints: 4, note: `Malformed directive: ${d}` };
+        }
+        const feature = m[1].toLowerCase();
+        if (!KNOWN_PERMISSIONS_FEATURES.has(feature)) {
+          return { status: "weak", points: 0, maxPoints: 4, note: `Unknown Permissions-Policy feature: ${feature}` };
+        }
+        if (!isValidPermissionsAllowlist(m[2])) {
+          return { status: "weak", points: 0, maxPoints: 4, note: `Invalid allowlist for ${feature}` };
+        }
+        validCount++;
+      }
+      return { status: "strong", points: 4, maxPoints: 4, note: `${validCount} valid directive(s)` };
     }
 
     return { status: "missing", points: 0, maxPoints: 0, note: "Unknown header" };
@@ -459,6 +523,8 @@
 
   const api = {
     OFFICIAL_BRAND_DOMAINS,
+    MAX_TEMP_BLOCKED_HOSTS,
+    upsertLruHost,
     isDomainInList,
     isExactHostInList,
     isPrivateOrLocalHost,

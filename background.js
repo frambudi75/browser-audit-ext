@@ -1,6 +1,6 @@
 importScripts("threat.js");
 
-const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules } = self.ThreatEngine;
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules, upsertLruHost } = self.ThreatEngine;
 
 const SECURITY_HEADERS = [
   "content-security-policy",
@@ -57,6 +57,7 @@ const TRACKER_DOMAINS = [
 ];
 
 let eventLogQueue = Promise.resolve();
+let dnrSyncQueue = Promise.resolve();
 
 async function getTempBlockedHosts() {
   if (!chrome.storage || !chrome.storage.session) return [];
@@ -72,11 +73,11 @@ async function addTempBlockedHost(host) {
   if (!chrome.storage || !chrome.storage.session || !host) return;
   try {
     const list = await getTempBlockedHosts();
-    if (!list.includes(host)) {
-      list.push(host);
-      await chrome.storage.session.set({ sessionTempBlockedHosts: list });
-    }
-  } catch (_) {}
+    const next = upsertLruHost(list, host);
+    await chrome.storage.session.set({ sessionTempBlockedHosts: next });
+  } catch (err) {
+    await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to store temporary block: ${err && err.message ? err.message : "unknown"}`);
+  }
 }
 
 async function removeTempBlockedHost(host) {
@@ -88,9 +89,9 @@ async function removeTempBlockedHost(host) {
   } catch (_) {}
 }
 
-async function syncNetworkRules() {
+async function runDnrSync() {
   if (!chrome.declarativeNetRequest) {
-    const status = { ok: false, error: "declarativeNetRequest API unavailable.", ruleCount: 0, updatedAt: Date.now() };
+    const status = { ok: false, error: "declarativeNetRequest API unavailable.", expectedRules: 0, actualRules: 0, updatedAt: Date.now() };
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     return status;
   }
@@ -109,16 +110,37 @@ async function syncNetworkRules() {
     const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempBlocked);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-    const status = { ok: true, error: null, ruleCount: addRules.length, updatedAt: Date.now() };
+    const actual = await chrome.declarativeNetRequest.getDynamicRules();
+    const verified = actual.length === addRules.length;
+    const status = {
+      ok: verified,
+      error: verified ? null : `Rule count mismatch (expected ${addRules.length}, active ${actual.length}).`,
+      expectedRules: addRules.length,
+      actualRules: actual.length,
+      updatedAt: Date.now()
+    };
+    if (!verified) {
+      await logSecurityEvent("high", "DNR_ERROR", "-", status.error);
+    }
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     return status;
   } catch (err) {
     const errorMsg = err && err.message ? err.message : "Failed to sync declarativeNetRequest rules.";
-    const status = { ok: false, error: errorMsg, ruleCount: 0, updatedAt: Date.now() };
+    let actualCount = 0;
+    try {
+      actualCount = (await chrome.declarativeNetRequest.getDynamicRules()).length;
+    } catch (_) {}
+    const status = { ok: false, error: errorMsg, expectedRules: 0, actualRules: actualCount, updatedAt: Date.now() };
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     await logSecurityEvent("high", "DNR_ERROR", "-", errorMsg);
     return status;
   }
+}
+
+function syncNetworkRules() {
+  const next = dnrSyncQueue.then(() => runDnrSync(), () => runDnrSync());
+  dnrSyncQueue = next.catch(() => {});
+  return next;
 }
 
 function logSecurityEvent(level, type, domain, message) {
