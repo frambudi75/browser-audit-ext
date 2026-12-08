@@ -1059,8 +1059,8 @@ async function syncDnrRulesAndNotify() {
 }
 
 async function addDomainToList(raw, storageKey) {
-  const clean = raw.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^\.+/, "");
-  if (!clean || !clean.includes(".")) {
+  const clean = String(raw || "").trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^\.+/, "");
+  if (!clean || !clean.includes(".") || !window.ThreatEngine.isValidHostname(clean)) {
     setStatus(currentLang === "en" ? "Enter a valid domain, e.g. github.com." : "Masukkan nama domain yang valid, misalnya github.com.");
     return;
   }
@@ -1550,19 +1550,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== "object") throw new Error("Invalid JSON");
 
-      const cleanDomains = (arr) =>
-        Array.isArray(arr)
-          ? Array.from(new Set(arr.map((x) => String(x).trim().toLowerCase()).filter((x) => x && x.includes(".")))).sort()
-          : [];
-
       const next = {
         policyMode: ["balanced", "strict", "custom"].includes(parsed.policyMode) ? parsed.policyMode : "balanced",
         autoCleanEnabled: Boolean(parsed.autoCleanEnabled),
         badgeAlertEnabled: parsed.badgeAlertEnabled !== undefined ? Boolean(parsed.badgeAlertEnabled) : true,
         phishingGuardEnabled: parsed.phishingGuardEnabled !== undefined ? Boolean(parsed.phishingGuardEnabled) : true,
         networkBlockerEnabled: Boolean(parsed.networkBlockerEnabled),
-        whitelistDomains: cleanDomains(parsed.whitelistDomains),
-        customBlocklist: cleanDomains(parsed.customBlocklist)
+        whitelistDomains: window.ThreatEngine.sanitizeDomainList(parsed.whitelistDomains),
+        customBlocklist: window.ThreatEngine.sanitizeDomainList(parsed.customBlocklist)
       };
 
       await chrome.storage.local.set(next);

@@ -1,7 +1,8 @@
-﻿const test = require("node:test");
+const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   MAX_TEMP_BLOCKED_HOSTS,
+  sanitizeDomainList,
   upsertLruHost,
   assessUrlThreat,
   shouldBlockNavigation,
@@ -287,10 +288,10 @@ test("CSP parser handles duplicate directives, nonces, hashes, and malformed inp
   );
   assert.equal(dupFirstWeak.status, "weak");
 
-  // 'unsafe-inline' is ignored by browsers when nonce or sha256 hash is present.
+  // 'unsafe-inline' is ignored by browsers when a >= 128-bit (16-byte) nonce or sha256 hash is present.
   const withNonce = validateSecurityHeader(
     "content-security-policy",
-    "script-src 'nonce-abc12345' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    "script-src 'nonce-AAAAAAAAAAAAAAAAAAAAAA==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
   assert.equal(withNonce.status, "strong");
   assert.equal(withNonce.points, 12);
@@ -554,10 +555,10 @@ test("CSP semantics reject mixed 'none' and wildcard schemes, and preserve nonce
   );
   assert.equal(bareSchemeFrame.points, 10);
 
-  // Case-sensitive nonce works
+  // Case-sensitive >= 16-byte nonce works
   const mixedCaseNonce = validateSecurityHeader(
     "content-security-policy",
-    "script-src 'nonce-AbCdEf1234==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+    "script-src 'nonce-AbCdEf1234567890GhIjKg==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
   );
   assert.equal(mixedCaseNonce.status, "strong");
   assert.equal(mixedCaseNonce.points, 12);
@@ -587,6 +588,7 @@ test("storage read failure aborts temp blocklist write without wiping existing h
 
   let writeAttempted = false;
   let dnrUpdateAttempted = false;
+  let rulesetUpdateAttempted = false;
   let sessionStore = { sessionTempBlockedHosts: ["existing-bad.xyz"] };
   let localStore = { policyMode: "strict", customBlocklist: [], securityEvents: [] };
 
@@ -612,7 +614,9 @@ test("storage read failure aborts temp blocklist write without wiping existing h
       }
     },
     declarativeNetRequest: {
-      updateEnabledRulesets: async () => {},
+      updateEnabledRulesets: async () => {
+        rulesetUpdateAttempted = true;
+      },
       getDynamicRules: async () => [],
       updateDynamicRules: async () => {
         dnrUpdateAttempted = true;
@@ -660,6 +664,7 @@ test("storage read failure aborts temp blocklist write without wiping existing h
   const syncRes = await sandbox.syncNetworkRules();
   assert.equal(syncRes.ok, false);
   assert.equal(dnrUpdateAttempted, false);
+  assert.equal(rulesetUpdateAttempted, false);
 });
 
 test("CSP supports non-source-list directives and rejects malformed nonce padding", () => {
@@ -674,7 +679,31 @@ test("CSP supports non-source-list directives and rejects malformed nonce paddin
 
   assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abc=defgh'").status, "invalid");
   assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abcdefgh==='").status, "invalid");
-  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abcdef=='").status, "strong");
+  // Short Base64 nonce (valid syntax, < 16 bytes) is weak, not strong
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-AA=='").status, "weak");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-abcdef=='").status, "weak");
+  // >= 16 bytes (128-bit) valid Base64 nonce is strong
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-AAAAAAAAAAAAAAAAAAAAAA=='").status, "strong");
+
+  // 'unsafe-hashes' and wildcard port :* are valid CSP source expressions
+  assert.equal(
+    validateSecurityHeader("content-security-policy", "script-src 'self' 'unsafe-hashes' https://example.com:*").status,
+    "strong"
+  );
+});
+
+test("sanitizeDomainList rejects invalid hostnames during config import", () => {
+  const cleaned = sanitizeDomainList([
+    "github.com",
+    "https://Sub.Example.COM/path",
+    "bad domain.com",
+    "foo^bar.xyz",
+    "invalid_underscore.com",
+    "localhost",
+    null,
+    123
+  ]);
+  assert.deepEqual(cleaned, ["github.com", "sub.example.com"]);
 });
 
 test("session storage array with invalid elements is flagged as STORAGE_CORRUPT", async () => {

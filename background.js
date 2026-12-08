@@ -147,16 +147,10 @@ async function runDnrSync() {
 
   const settings = await getSettings();
   try {
-    await chrome.declarativeNetRequest.updateEnabledRulesets(
-      settings.networkBlockerEnabled
-        ? { enableRulesetIds: ["tracker_ruleset"] }
-        : { disableRulesetIds: ["tracker_ruleset"] }
-    );
-
-    const existing = await chrome.declarativeNetRequest.getDynamicRules();
-    const removeRuleIds = existing.map((r) => r.id);
+    // Validate session storage before touching any DNR rulesets or dynamic rules (atomic guard).
     const tempRead = await getTempBlockedHosts();
     if (!tempRead.ok) {
+      const existing = await chrome.declarativeNetRequest.getDynamicRules();
       const status = {
         ok: false,
         error: `Aborted DNR sync after session read failure: ${tempRead.error}`,
@@ -167,6 +161,15 @@ async function runDnrSync() {
       await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
       return status;
     }
+
+    await chrome.declarativeNetRequest.updateEnabledRulesets(
+      settings.networkBlockerEnabled
+        ? { enableRulesetIds: ["tracker_ruleset"] }
+        : { disableRulesetIds: ["tracker_ruleset"] }
+    );
+
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeRuleIds = existing.map((r) => r.id);
     const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempRead.hosts);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
