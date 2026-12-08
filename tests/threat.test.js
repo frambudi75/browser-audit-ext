@@ -991,6 +991,80 @@ test("DNR sync rolls back dynamic rules when verification fails after recovery, 
   assert.equal(localStore.securityEvents.some((e) => e.type === "DNR_ROLLBACK_FAILED"), true);
 });
 
+test("verifyFullDnrState rejects non-array getEnabledRulesets responses even when ruleset should be disabled", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+
+  const threatEngine = require("../threat.js");
+  let rulesetsResponse = null;
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: { get: async (d) => d, set: async () => {} },
+      session: { get: async () => ({ sessionTempBlockedHosts: [] }), set: async () => {}, remove: async () => {} }
+    },
+    declarativeNetRequest: {
+      getEnabledRulesets: async () => rulesetsResponse,
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => {}
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  rulesetsResponse = null;
+  const nullCheck = await sandbox.verifyFullDnrState([], false);
+  assert.equal(nullCheck.ok, false);
+  assert.equal(nullCheck.reason, "Invalid enabled rulesets response.");
+
+  rulesetsResponse = { unexpected: true };
+  const objCheck = await sandbox.verifyFullDnrState([], false);
+  assert.equal(objCheck.ok, false);
+  assert.equal(objCheck.reason, "Invalid enabled rulesets response.");
+
+  rulesetsResponse = [];
+  const validDisabledCheck = await sandbox.verifyFullDnrState([], false);
+  assert.equal(validDisabledCheck.ok, true);
+});
+
 test("session storage array with invalid elements is flagged as STORAGE_CORRUPT", async () => {
   const fs = require("node:fs");
   const path = require("node:path");

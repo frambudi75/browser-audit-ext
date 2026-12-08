@@ -146,7 +146,14 @@ async function verifyFullDnrState(expectedDynamicRules, wantTrackerEnabled) {
   }
   if (typeof chrome.declarativeNetRequest.getEnabledRulesets === "function") {
     const actualRulesets = await chrome.declarativeNetRequest.getEnabledRulesets();
-    const isEnabled = Array.isArray(actualRulesets) && actualRulesets.includes("tracker_ruleset");
+    if (!Array.isArray(actualRulesets)) {
+      return {
+        ok: false,
+        reason: "Invalid enabled rulesets response.",
+        actualDynamic
+      };
+    }
+    const isEnabled = actualRulesets.includes("tracker_ruleset");
     if (isEnabled !== wantTrackerEnabled) {
       return {
         ok: false,
