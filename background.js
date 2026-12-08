@@ -146,8 +146,10 @@ async function runDnrSync() {
   }
 
   const settings = await getSettings();
+  let prevEnabledRulesets = null;
+  let rulesetUpdated = false;
   try {
-    // Validate session storage before touching any DNR rulesets or dynamic rules (atomic guard).
+    // Pre-validation guard: validate session storage before touching any DNR rulesets or dynamic rules.
     const tempRead = await getTempBlockedHosts();
     if (!tempRead.ok) {
       const existing = await chrome.declarativeNetRequest.getDynamicRules();
@@ -162,11 +164,16 @@ async function runDnrSync() {
       return status;
     }
 
+    if (typeof chrome.declarativeNetRequest.getEnabledRulesets === "function") {
+      prevEnabledRulesets = await chrome.declarativeNetRequest.getEnabledRulesets().catch(() => null);
+    }
+
     await chrome.declarativeNetRequest.updateEnabledRulesets(
       settings.networkBlockerEnabled
         ? { enableRulesetIds: ["tracker_ruleset"] }
         : { disableRulesetIds: ["tracker_ruleset"] }
     );
+    rulesetUpdated = true;
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
@@ -184,6 +191,15 @@ async function runDnrSync() {
       check = verifyDnrRulesMatch(addRules, actual);
     }
 
+    if (!check.ok && rulesetUpdated && Array.isArray(prevEnabledRulesets)) {
+      const wasEnabled = prevEnabledRulesets.includes("tracker_ruleset");
+      await chrome.declarativeNetRequest.updateEnabledRulesets(
+        wasEnabled
+          ? { enableRulesetIds: ["tracker_ruleset"] }
+          : { disableRulesetIds: ["tracker_ruleset"] }
+      ).catch(() => {});
+    }
+
     const status = {
       ok: check.ok,
       error: check.ok ? null : check.reason,
@@ -197,6 +213,14 @@ async function runDnrSync() {
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     return status;
   } catch (err) {
+    if (rulesetUpdated && Array.isArray(prevEnabledRulesets)) {
+      const wasEnabled = prevEnabledRulesets.includes("tracker_ruleset");
+      await chrome.declarativeNetRequest.updateEnabledRulesets(
+        wasEnabled
+          ? { enableRulesetIds: ["tracker_ruleset"] }
+          : { disableRulesetIds: ["tracker_ruleset"] }
+      ).catch(() => {});
+    }
     const errorMsg = err && err.message ? err.message : "Failed to sync declarativeNetRequest rules.";
     let actualCount = 0;
     try {

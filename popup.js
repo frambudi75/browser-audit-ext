@@ -1059,7 +1059,12 @@ async function syncDnrRulesAndNotify() {
 }
 
 async function addDomainToList(raw, storageKey) {
-  const clean = String(raw || "").trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^\.+/, "");
+  const trimmed = String(raw || "").trim().toLowerCase();
+  if (!trimmed || /[:/?#\s]/.test(trimmed)) {
+    setStatus(currentLang === "en" ? "Enter a hostname only (no URL/path/port), e.g. github.com." : "Masukkan hostname saja (tanpa URL/path/port), misal github.com.");
+    return;
+  }
+  const clean = trimmed.replace(/^\.+/, "");
   if (!clean || !clean.includes(".") || !window.ThreatEngine.isValidHostname(clean)) {
     setStatus(currentLang === "en" ? "Enter a valid domain, e.g. github.com." : "Masukkan nama domain yang valid, misalnya github.com.");
     return;

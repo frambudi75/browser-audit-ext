@@ -374,16 +374,20 @@
     return cspNonceByteLength(tok) > 0;
   }
 
-  function isStrongCspNonce(tok) {
+  function hasAdequateNonceLength(tok) {
     return cspNonceByteLength(tok) >= 16;
   }
 
+  // Accepts pure hostnames only; rejects full URLs, paths, queries, fragments, and ports
+  // so scope is never silently widened.
   function sanitizeDomainList(arr) {
     if (!Array.isArray(arr)) return [];
     const seen = new Set();
     for (const item of arr) {
       if (typeof item !== "string") continue;
-      const clean = item.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0].replace(/^\.+/, "");
+      const trimmed = item.trim().toLowerCase();
+      if (!trimmed || /[:/?#\s]/.test(trimmed)) continue;
+      const clean = trimmed.replace(/^\.+/, "");
       if (isValidHostname(clean) && clean.includes(".")) {
         seen.add(clean);
       }
@@ -426,6 +430,18 @@
     return true;
   }
 
+  function isValidCspHostOnly(tok) {
+    const m = /^(?:https?:\/\/)?(\*\.)?([^:/?#\s]+)(?::(\d{1,5}|\*))?$/.exec(tok || "");
+    if (!m) return false;
+    const host = m[2];
+    const port = m[3];
+    if (port && port !== "*") {
+      const n = Number(port);
+      if (n < 1 || n > 65535) return false;
+    }
+    return isValidHostname(host);
+  }
+
   function isValidCspSourceExpr(tok) {
     if (!tok) return false;
     const lower = tok.toLowerCase();
@@ -446,15 +462,22 @@
     if (isValidCspNonce(tok) || isValidCspHash(tok)) return true;
     if (tok.startsWith("'")) return false; // unknown or malformed quoted keyword
     if (/^[a-z][a-z0-9+.-]*:$/.test(lower)) return true; // scheme-source e.g. https:, data:
-    if (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:(\d+|\*))?(\/[^\s]*)?$/.test(lower)) return true;
-    return false;
+    const m = /^(?:https?:\/\/)?(\*\.)?([^:/?#\s]+)(?::(\d{1,5}|\*))?(?:\/[^\s]*)?$/.exec(lower);
+    if (!m) return false;
+    const host = m[2];
+    const port = m[3];
+    if (port && port !== "*") {
+      const n = Number(port);
+      if (n < 1 || n > 65535) return false;
+    }
+    return isValidHostname(host);
   }
 
   function isHardenedFrameAncestors(tokens) {
     if (!Array.isArray(tokens) || tokens.length === 0) return false;
     const lowered = tokens.map((t) => t.toLowerCase());
     if (lowered.includes("'none'")) return lowered.length === 1;
-    return lowered.every((t) => t === "'self'" || (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(t) && t !== "*"));
+    return lowered.every((t) => t === "'self'" || (t !== "*" && isValidCspHostOnly(t)));
   }
 
   function validateSecurityHeader(key, rawValue) {
@@ -479,16 +502,16 @@
       if (!execDirs || execDirs.length === 0) {
         return { status: "weak", points: 4, maxPoints: 12, note: "Missing or empty script-src/default-src" };
       }
-      const hasWeakNonce = execDirs.some((t) => isValidCspNonce(t) && !isStrongCspNonce(t));
-      const hasStrongNonceOrHash = execDirs.some((t) => isStrongCspNonce(t) || isValidCspHash(t));
+      const hasShortNonce = execDirs.some((t) => isValidCspNonce(t) && !hasAdequateNonceLength(t));
+      const hasLengthQualifiedNonceOrHash = execDirs.some((t) => hasAdequateNonceLength(t) || isValidCspHash(t));
       const loweredExec = execDirs.map((t) => t.toLowerCase());
-      const hasUnsafeInline = loweredExec.includes("'unsafe-inline'") && !hasStrongNonceOrHash;
+      const hasUnsafeInline = loweredExec.includes("'unsafe-inline'") && !hasLengthQualifiedNonceOrHash;
       const hasUnsafeEvalOrWildcard = loweredExec.some((t) => t === "'unsafe-eval'" || t === "*");
-      if (hasWeakNonce) {
-        return { status: "weak", points: 6, maxPoints: 12, note: "CSP nonce has less than 128-bit (16-byte) entropy" };
+      if (hasShortNonce) {
+        return { status: "weak", points: 6, maxPoints: 12, note: "CSP nonce is under 16 bytes (128-bit); length alone does not prove randomness" };
       }
       if (hasUnsafeInline || hasUnsafeEvalOrWildcard) {
-        return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline (without strong nonce/hash), unsafe-eval, or wildcard (*)" };
+        return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline (without length-qualified nonce/hash), unsafe-eval, or wildcard (*)" };
       }
       const objDir = dirs["object-src"];
       const objectOk = Array.isArray(objDir) && objDir.length === 1 && objDir[0].toLowerCase() === "'none'";

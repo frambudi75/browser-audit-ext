@@ -692,10 +692,12 @@ test("CSP supports non-source-list directives and rejects malformed nonce paddin
   );
 });
 
-test("sanitizeDomainList rejects invalid hostnames during config import", () => {
+test("sanitizeDomainList rejects full URLs, paths, ports, and invalid hostnames", () => {
   const cleaned = sanitizeDomainList([
     "github.com",
-    "https://Sub.Example.COM/path",
+    "Sub.Example.COM",
+    "https://bank.example/login",
+    "example.com:8080",
     "bad domain.com",
     "foo^bar.xyz",
     "invalid_underscore.com",
@@ -704,6 +706,101 @@ test("sanitizeDomainList rejects invalid hostnames during config import", () => 
     123
   ]);
   assert.deepEqual(cleaned, ["github.com", "sub.example.com"]);
+});
+
+test("CSP host-source rejects malformed labels like bad..example.com", () => {
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src https://bad..example.com").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'self'; frame-ancestors https://bad..example.com").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src https://example.com:99999").status, "invalid");
+});
+
+test("DNR sync rolls back static ruleset if updateDynamicRules fails", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let enabledRulesets = [];
+  let localStore = {
+    policyMode: "strict",
+    networkBlockerEnabled: true,
+    whitelistDomains: [],
+    customBlocklist: ["evil.xyz"],
+    securityEvents: []
+  };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => ({ sessionTempBlockedHosts: [] }),
+        set: async () => {},
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      getEnabledRulesets: async () => [...enabledRulesets],
+      updateEnabledRulesets: async ({ enableRulesetIds, disableRulesetIds }) => {
+        if (enableRulesetIds) {
+          for (const id of enableRulesetIds) {
+            if (!enabledRulesets.includes(id)) enabledRulesets.push(id);
+          }
+        }
+        if (disableRulesetIds) {
+          enabledRulesets = enabledRulesets.filter((id) => !disableRulesetIds.includes(id));
+        }
+      },
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => {
+        throw new Error("DNR quota exceeded");
+      }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const res = await sandbox.syncNetworkRules();
+  assert.equal(res.ok, false);
+  assert.deepEqual(enabledRulesets, []); // rolled back to disabled!
 });
 
 test("session storage array with invalid elements is flagged as STORAGE_CORRUPT", async () => {
