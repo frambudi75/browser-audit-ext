@@ -714,13 +714,15 @@ test("CSP host-source rejects malformed labels like bad..example.com", () => {
   assert.equal(validateSecurityHeader("content-security-policy", "script-src https://example.com:99999").status, "invalid");
 });
 
-test("DNR sync rolls back static ruleset if updateDynamicRules fails", async () => {
+test("DNR sync rolls back both static ruleset and previous dynamic rules if updateDynamicRules fails", async () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const vm = require("node:vm");
   const threatEngine = require("../threat.js");
 
+  const initialRule = { id: 99, priority: 1, action: { type: "block" }, condition: { urlFilter: "||old.xyz^", resourceTypes: ["script"] } };
   let enabledRulesets = [];
+  let dynamicRules = [JSON.parse(JSON.stringify(initialRule))];
   let localStore = {
     policyMode: "strict",
     networkBlockerEnabled: true,
@@ -759,9 +761,13 @@ test("DNR sync rolls back static ruleset if updateDynamicRules fails", async () 
           enabledRulesets = enabledRulesets.filter((id) => !disableRulesetIds.includes(id));
         }
       },
-      getDynamicRules: async () => [],
-      updateDynamicRules: async () => {
-        throw new Error("DNR quota exceeded");
+      getDynamicRules: async () => dynamicRules,
+      updateDynamicRules: async ({ removeRuleIds, addRules }) => {
+        if (addRules && addRules.some((r) => r.id >= 1000)) {
+          throw new Error("DNR quota exceeded");
+        }
+        const removeSet = new Set(removeRuleIds || []);
+        dynamicRules = dynamicRules.filter((r) => !removeSet.has(r.id)).concat(addRules || []);
       }
     },
     webRequest: { onHeadersReceived: { addListener: () => {} } },
@@ -800,7 +806,189 @@ test("DNR sync rolls back static ruleset if updateDynamicRules fails", async () 
 
   const res = await sandbox.syncNetworkRules();
   assert.equal(res.ok, false);
-  assert.deepEqual(enabledRulesets, []); // rolled back to disabled!
+  assert.equal(res.rolledBack, true);
+  assert.deepEqual(enabledRulesets, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(dynamicRules)), [initialRule]);
+});
+
+test("DNR sync aborts without mutating state if getEnabledRulesets fails", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let rulesetUpdateAttempted = false;
+  let dnrUpdateAttempted = false;
+  let localStore = { policyMode: "strict", networkBlockerEnabled: true, customBlocklist: ["evil.xyz"], securityEvents: [] };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => ({ sessionTempBlockedHosts: [] }),
+        set: async () => {},
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      getEnabledRulesets: async () => { throw new Error("Ruleset read failure"); },
+      updateEnabledRulesets: async () => { rulesetUpdateAttempted = true; },
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => { dnrUpdateAttempted = true; }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const res = await sandbox.syncNetworkRules();
+  assert.equal(res.ok, false);
+  assert.equal(rulesetUpdateAttempted, false);
+  assert.equal(dnrUpdateAttempted, false);
+});
+
+test("DNR sync rolls back dynamic rules when verification fails after recovery, and logs DNR_ROLLBACK_FAILED if rollback fails", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  const initialRule = { id: 77, priority: 1, action: { type: "block" }, condition: { urlFilter: "||prev.xyz^", resourceTypes: ["script"] } };
+  let enabledRulesets = [];
+  let dynamicRules = [JSON.parse(JSON.stringify(initialRule))];
+  let corruptVerify = true;
+  let breakRollback = false;
+  let localStore = { policyMode: "strict", networkBlockerEnabled: true, customBlocklist: ["evil.xyz"], securityEvents: [] };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => ({ sessionTempBlockedHosts: [] }),
+        set: async () => {},
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      getEnabledRulesets: async () => [...enabledRulesets],
+      updateEnabledRulesets: async ({ enableRulesetIds, disableRulesetIds }) => {
+        if (enableRulesetIds) {
+          for (const id of enableRulesetIds) {
+            if (!enabledRulesets.includes(id)) enabledRulesets.push(id);
+          }
+        }
+        if (disableRulesetIds) {
+          enabledRulesets = enabledRulesets.filter((id) => !disableRulesetIds.includes(id));
+        }
+      },
+      getDynamicRules: async () => dynamicRules,
+      updateDynamicRules: async ({ removeRuleIds, addRules }) => {
+        const removeSet = new Set(removeRuleIds || []);
+        let next = dynamicRules.filter((r) => !removeSet.has(r.id)).concat(addRules || []);
+        // Corrupt the new rules (id >= 1000) so verification + recovery fail; allow rollback (id === 77) unless breakRollback is true
+        if (corruptVerify && addRules && addRules.some((r) => r.id >= 1000)) {
+          next = next.slice(0, 1);
+        }
+        if (breakRollback && addRules && addRules.some((r) => r.id === 77)) {
+          next = []; // rollback drops rule 77!
+        }
+        dynamicRules = next;
+      }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  // Case A: Verification fails -> full rollback succeeds
+  const resA = await sandbox.syncNetworkRules();
+  assert.equal(resA.ok, false);
+  assert.equal(resA.rolledBack, true);
+  assert.deepEqual(enabledRulesets, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(dynamicRules)), [initialRule]);
+
+  // Case B: Rollback itself fails verification -> DNR_ROLLBACK_FAILED logged
+  breakRollback = true;
+  const resB = await sandbox.syncNetworkRules();
+  assert.equal(resB.ok, false);
+  assert.equal(resB.rolledBack, false);
+  assert.equal(localStore.securityEvents.some((e) => e.type === "DNR_ROLLBACK_FAILED"), true);
 });
 
 test("session storage array with invalid elements is flagged as STORAGE_CORRUPT", async () => {

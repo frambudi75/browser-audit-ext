@@ -138,95 +138,169 @@ function removeTempBlockedHost(host) {
   return op;
 }
 
+async function verifyFullDnrState(expectedDynamicRules, wantTrackerEnabled) {
+  const actualDynamic = await chrome.declarativeNetRequest.getDynamicRules();
+  const dynCheck = verifyDnrRulesMatch(expectedDynamicRules, actualDynamic);
+  if (!dynCheck.ok) {
+    return { ok: false, reason: dynCheck.reason, actualDynamic };
+  }
+  if (typeof chrome.declarativeNetRequest.getEnabledRulesets === "function") {
+    const actualRulesets = await chrome.declarativeNetRequest.getEnabledRulesets();
+    const isEnabled = Array.isArray(actualRulesets) && actualRulesets.includes("tracker_ruleset");
+    if (isEnabled !== wantTrackerEnabled) {
+      return {
+        ok: false,
+        reason: `Static ruleset mismatch (expected ${wantTrackerEnabled ? "enabled" : "disabled"}, actual ${isEnabled ? "enabled" : "disabled"}).`,
+        actualDynamic
+      };
+    }
+  }
+  return { ok: true, reason: null, actualDynamic };
+}
+
+async function rollbackDnrState(previousEnabledRulesets, previousDynamicRules) {
+  try {
+    if (Array.isArray(previousEnabledRulesets)) {
+      const wasEnabled = previousEnabledRulesets.includes("tracker_ruleset");
+      await chrome.declarativeNetRequest.updateEnabledRulesets(
+        wasEnabled
+          ? { enableRulesetIds: ["tracker_ruleset"] }
+          : { disableRulesetIds: ["tracker_ruleset"] }
+      );
+    }
+
+    const currentDynamic = await chrome.declarativeNetRequest.getDynamicRules();
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: currentDynamic.map((r) => r.id),
+      addRules: previousDynamicRules
+    });
+
+    const wantPrevEnabled = Array.isArray(previousEnabledRulesets)
+      ? previousEnabledRulesets.includes("tracker_ruleset")
+      : false;
+    const verify = await verifyFullDnrState(previousDynamicRules, wantPrevEnabled);
+    if (!verify.ok) {
+      await logSecurityEvent("high", "DNR_ROLLBACK_FAILED", "-", `Rollback verification failed: ${verify.reason}`);
+      return { rolledBack: false, error: verify.reason, actualRules: verify.actualDynamic.length };
+    }
+    return { rolledBack: true, error: null, actualRules: verify.actualDynamic.length };
+  } catch (rbErr) {
+    const msg = rbErr && rbErr.message ? rbErr.message : "Rollback threw an exception";
+    await logSecurityEvent("high", "DNR_ROLLBACK_FAILED", "-", msg);
+    return { rolledBack: false, error: msg, actualRules: 0 };
+  }
+}
+
 async function runDnrSync() {
   if (!chrome.declarativeNetRequest) {
-    const status = { ok: false, error: "declarativeNetRequest API unavailable.", expectedRules: 0, actualRules: 0, updatedAt: Date.now() };
+    const status = { ok: false, rolledBack: false, error: "declarativeNetRequest API unavailable.", expectedRules: 0, actualRules: 0, updatedAt: Date.now() };
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     return status;
   }
 
   const settings = await getSettings();
-  let prevEnabledRulesets = null;
-  let rulesetUpdated = false;
+
+  // Pre-validation guard: validate session storage and capture full DNR snapshot BEFORE any mutation.
+  const tempRead = await getTempBlockedHosts();
+  if (!tempRead.ok) {
+    const status = {
+      ok: false,
+      rolledBack: false,
+      error: `Aborted DNR sync after session read failure: ${tempRead.error}`,
+      expectedRules: 0,
+      actualRules: 0,
+      updatedAt: Date.now()
+    };
+    await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+    return status;
+  }
+
+  let previousDynamicRules;
+  let previousEnabledRulesets = null;
   try {
-    // Pre-validation guard: validate session storage before touching any DNR rulesets or dynamic rules.
-    const tempRead = await getTempBlockedHosts();
-    if (!tempRead.ok) {
-      const existing = await chrome.declarativeNetRequest.getDynamicRules();
-      const status = {
-        ok: false,
-        error: `Aborted DNR sync after session read failure: ${tempRead.error}`,
-        expectedRules: existing.length,
-        actualRules: existing.length,
-        updatedAt: Date.now()
-      };
-      await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
-      return status;
-    }
-
+    previousDynamicRules = JSON.parse(JSON.stringify(await chrome.declarativeNetRequest.getDynamicRules()));
     if (typeof chrome.declarativeNetRequest.getEnabledRulesets === "function") {
-      prevEnabledRulesets = await chrome.declarativeNetRequest.getEnabledRulesets().catch(() => null);
+      previousEnabledRulesets = await chrome.declarativeNetRequest.getEnabledRulesets();
+      if (!Array.isArray(previousEnabledRulesets)) {
+        throw new Error("getEnabledRulesets() returned non-array snapshot.");
+      }
     }
+  } catch (snapErr) {
+    const msg = `Aborted DNR sync: failed to capture initial snapshot (${snapErr && snapErr.message ? snapErr.message : "unknown"}).`;
+    const status = { ok: false, rolledBack: false, error: msg, expectedRules: 0, actualRules: 0, updatedAt: Date.now() };
+    await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+    await logSecurityEvent("high", "DNR_ERROR", "-", msg);
+    return status;
+  }
 
+  const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempRead.hosts);
+
+  try {
     await chrome.declarativeNetRequest.updateEnabledRulesets(
       settings.networkBlockerEnabled
         ? { enableRulesetIds: ["tracker_ruleset"] }
         : { disableRulesetIds: ["tracker_ruleset"] }
     );
-    rulesetUpdated = true;
 
-    const existing = await chrome.declarativeNetRequest.getDynamicRules();
-    const removeRuleIds = existing.map((r) => r.id);
-    const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempRead.hosts);
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: previousDynamicRules.map((r) => r.id),
+      addRules
+    });
 
-    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-    let actual = await chrome.declarativeNetRequest.getDynamicRules();
-    let check = verifyDnrRulesMatch(addRules, actual);
+    let check = await verifyFullDnrState(addRules, settings.networkBlockerEnabled);
 
-    // One recovery attempt if deep verification detects mismatched rules.
+    // One recovery attempt if verification detects mismatched rules or ruleset state.
     if (!check.ok) {
-      const recoveryRemoveIds = actual.map((r) => r.id);
-      await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: recoveryRemoveIds, addRules });
-      actual = await chrome.declarativeNetRequest.getDynamicRules();
-      check = verifyDnrRulesMatch(addRules, actual);
-    }
-
-    if (!check.ok && rulesetUpdated && Array.isArray(prevEnabledRulesets)) {
-      const wasEnabled = prevEnabledRulesets.includes("tracker_ruleset");
       await chrome.declarativeNetRequest.updateEnabledRulesets(
-        wasEnabled
+        settings.networkBlockerEnabled
           ? { enableRulesetIds: ["tracker_ruleset"] }
           : { disableRulesetIds: ["tracker_ruleset"] }
-      ).catch(() => {});
+      );
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: check.actualDynamic.map((r) => r.id),
+        addRules
+      });
+      check = await verifyFullDnrState(addRules, settings.networkBlockerEnabled);
+    }
+
+    if (!check.ok) {
+      const rb = await rollbackDnrState(previousEnabledRulesets, previousDynamicRules);
+      const status = {
+        ok: false,
+        rolledBack: rb.rolledBack,
+        error: check.reason,
+        rollbackError: rb.error,
+        expectedRules: addRules.length,
+        actualRules: rb.actualRules,
+        updatedAt: Date.now()
+      };
+      await logSecurityEvent("high", "DNR_ERROR", "-", status.error);
+      await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+      return status;
     }
 
     const status = {
-      ok: check.ok,
-      error: check.ok ? null : check.reason,
+      ok: true,
+      rolledBack: false,
+      error: null,
       expectedRules: addRules.length,
-      actualRules: actual.length,
+      actualRules: check.actualDynamic.length,
       updatedAt: Date.now()
     };
-    if (!check.ok) {
-      await logSecurityEvent("high", "DNR_ERROR", "-", status.error);
-    }
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     return status;
   } catch (err) {
-    if (rulesetUpdated && Array.isArray(prevEnabledRulesets)) {
-      const wasEnabled = prevEnabledRulesets.includes("tracker_ruleset");
-      await chrome.declarativeNetRequest.updateEnabledRulesets(
-        wasEnabled
-          ? { enableRulesetIds: ["tracker_ruleset"] }
-          : { disableRulesetIds: ["tracker_ruleset"] }
-      ).catch(() => {});
-    }
+    const rb = await rollbackDnrState(previousEnabledRulesets, previousDynamicRules);
     const errorMsg = err && err.message ? err.message : "Failed to sync declarativeNetRequest rules.";
-    let actualCount = 0;
-    try {
-      actualCount = (await chrome.declarativeNetRequest.getDynamicRules()).length;
-    } catch (_) {}
-    const status = { ok: false, error: errorMsg, expectedRules: 0, actualRules: actualCount, updatedAt: Date.now() };
+    const status = {
+      ok: false,
+      rolledBack: rb.rolledBack,
+      error: errorMsg,
+      rollbackError: rb.error,
+      expectedRules: addRules.length,
+      actualRules: rb.actualRules,
+      updatedAt: Date.now()
+    };
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
     await logSecurityEvent("high", "DNR_ERROR", "-", errorMsg);
     return status;
