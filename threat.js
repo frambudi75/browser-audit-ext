@@ -143,6 +143,20 @@
 
   const LEVEL_RANK = { safe: 0, high: 1, critical: 2 };
 
+  function safeDecodeURIComponent(value) {
+    try {
+      return decodeURIComponent(value || "");
+    } catch (_) {
+      return String(value || "");
+    }
+  }
+
+  function isExactHostInList(hostname, list) {
+    const host = (hostname || "").toLowerCase();
+    if (!host) return false;
+    return (list || []).some((entry) => String(entry || "").trim().toLowerCase() === host);
+  }
+
   /**
    * Returns { level: "safe" | "high" | "critical", reasons: string[] }.
    * critical = strong evidence (blocklist, credential spoofing, embedded official domain).
@@ -162,10 +176,6 @@
     }
 
     const host = parsed.hostname.toLowerCase();
-    if (isDomainInList(host, cfg.whitelistDomains)) {
-      return { level: "safe", reasons: [] };
-    }
-
     let level = "safe";
     const reasons = [];
     const raise = (newLevel, reason) => {
@@ -173,8 +183,14 @@
       if (LEVEL_RANK[newLevel] > LEVEL_RANK[level]) level = newLevel;
     };
 
+    // Custom blocklist always takes precedence over whitelist and local host exemptions.
     if (isDomainInList(host, cfg.customBlocklist)) {
       raise("critical", "Domain is listed in your custom blocklist.");
+      return { level, reasons };
+    }
+
+    if (isDomainInList(host, cfg.whitelistDomains)) {
+      return { level: "safe", reasons: [] };
     }
 
     // Local development hosts (localhost, XAMPP, intranet) only honor the blocklist.
@@ -183,7 +199,7 @@
     }
 
     if (parsed.username) {
-      const user = decodeURIComponent(parsed.username).toLowerCase();
+      const user = safeDecodeURIComponent(parsed.username).toLowerCase();
       if (user.includes(".")) {
         raise("critical", `URL hides the real destination behind "${user}@" (credential spoofing).`);
       } else {
@@ -240,14 +256,83 @@
     return h === cookieHost || h.endsWith(`.${cookieHost}`);
   }
 
+  function scoreHeaderQuality(headerMap) {
+    const h = headerMap || {};
+    let pts = 0;
+
+    // CSP (up to 12 pts)
+    if (typeof h["content-security-policy"] === "string") {
+      const csp = h["content-security-policy"].trim().toLowerCase();
+      if (csp) {
+        pts += csp.includes("unsafe-inline") || csp.includes("unsafe-eval") || csp.includes("*") ? 6 : 12;
+      }
+    }
+
+    // HSTS (up to 10 pts)
+    if (typeof h["strict-transport-security"] === "string") {
+      const hsts = h["strict-transport-security"].toLowerCase();
+      const match = /max-age=(\d+)/.exec(hsts);
+      const maxAge = match ? Number(match[1]) : 0;
+      if (maxAge >= 15768000) pts += 10;
+      else if (maxAge > 0) pts += 5;
+    }
+
+    // X-Frame-Options (up to 6 pts)
+    if (typeof h["x-frame-options"] === "string") {
+      const xfo = h["x-frame-options"].trim().toLowerCase();
+      if (xfo === "deny" || xfo === "sameorigin") pts += 6;
+      else if (xfo) pts += 3;
+    }
+
+    // X-Content-Type-Options (up to 4 pts)
+    if (typeof h["x-content-type-options"] === "string") {
+      if (h["x-content-type-options"].trim().toLowerCase() === "nosniff") pts += 4;
+    }
+
+    // Referrer-Policy (up to 4 pts)
+    if (typeof h["referrer-policy"] === "string" && h["referrer-policy"].trim()) {
+      const rp = h["referrer-policy"].trim().toLowerCase();
+      pts += rp === "unsafe-url" ? 1 : 4;
+    }
+
+    // Permissions-Policy (up to 4 pts)
+    if (typeof h["permissions-policy"] === "string" && h["permissions-policy"].trim()) {
+      pts += 4;
+    }
+
+    return pts; // max 40
+  }
+
+  function calculateSecurityScore(isHttps, headerMap, cookies, storageItems, scripts) {
+    let score = 0;
+    if (isHttps) score += 30;
+    score += scoreHeaderQuality(headerMap);
+
+    const cookieList = Array.isArray(cookies) ? cookies : [];
+    if (cookieList.length === 0) {
+      // Neutral baseline (15/30) when no cookies exist, instead of awarding full 30/30 automatically.
+      score += 15;
+    } else {
+      const safeCount = cookieList.filter((c) => c.httpOnly && c.secure).length;
+      score += Math.round((safeCount / cookieList.length) * 30);
+    }
+
+    if (Array.isArray(storageItems) && storageItems.some((i) => i.looksLikeJwt)) score -= 10;
+    if (Array.isArray(scripts) && scripts.some((s) => s.mixedContent)) score -= 10;
+
+    return Math.max(0, Math.min(100, score));
+  }
+
   const api = {
     OFFICIAL_BRAND_DOMAINS,
     isDomainInList,
+    isExactHostInList,
     isPrivateOrLocalHost,
     getRegistrableDomain,
     assessUrlThreat,
     shouldBlockNavigation,
-    cookieMatchesHost
+    cookieMatchesHost,
+    calculateSecurityScore
   };
 
   if (typeof module !== "undefined" && module.exports) {

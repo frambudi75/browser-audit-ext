@@ -596,26 +596,7 @@ function renderExternalScripts(scripts) {
 }
 
 function calculateScore(isHttps, headerMap, cookies, storageItems, scripts) {
-  let score = 0;
-  if (isHttps) score += 30;
-
-  let headerHits = 0;
-  for (const h of EXPECTED_HEADERS) {
-    if (headerMap[h.key] !== undefined) headerHits++;
-  }
-  score += Math.round((headerHits / EXPECTED_HEADERS.length) * 40);
-
-  if (cookies.length === 0) {
-    score += 30;
-  } else {
-    const safeCount = cookies.filter((c) => c.httpOnly && c.secure).length;
-    score += Math.round((safeCount / cookies.length) * 30);
-  }
-
-  if (storageItems.some((i) => i.looksLikeJwt)) score -= 10;
-  if (scripts.some((s) => s.mixedContent)) score -= 10;
-
-  return Math.max(0, Math.min(100, score));
+  return window.ThreatEngine.calculateSecurityScore(isHttps, headerMap, cookies, storageItems, scripts);
 }
 
 function renderHeaders(headerMap) {

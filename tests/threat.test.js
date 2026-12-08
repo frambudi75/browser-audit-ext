@@ -4,7 +4,9 @@ const {
   assessUrlThreat,
   shouldBlockNavigation,
   cookieMatchesHost,
-  getRegistrableDomain
+  getRegistrableDomain,
+  isExactHostInList,
+  calculateSecurityScore
 } = require("../threat.js");
 
 const balanced = { policyMode: "balanced", whitelistDomains: [], customBlocklist: [] };
@@ -166,4 +168,49 @@ test("cookie host matching respects host-only and domain cookies", () => {
   assert.equal(cookieMatchesHost(hostOnlyApi, "api.example.com"), true);
   assert.equal(cookieMatchesHost(hostOnlyApi, "dashboard.example.com"), false);
   assert.equal(cookieMatchesHost(hostOnlyApi, "v2.api.example.com"), false);
+});
+
+test("custom blocklist wins over whitelist", () => {
+  const cfg = {
+    policyMode: "balanced",
+    whitelistDomains: ["example.com", "evil-phish.xyz"],
+    customBlocklist: ["evil-phish.xyz", "bad.example.com"]
+  };
+  assert.equal(levelOf("https://evil-phish.xyz/", cfg), "critical");
+  assert.equal(levelOf("https://bad.example.com/login", cfg), "critical");
+  assert.equal(levelOf("https://app.example.com/", cfg), "safe");
+});
+
+test("malformed percent-encoding in username does not throw", () => {
+  assert.doesNotThrow(() => assessUrlThreat("https://%E0%A4%A@example.com/", balanced));
+  assert.equal(levelOf("https://%E0%A4%A@example.com/"), "high");
+});
+
+test("session allowlist helper matches exact host only", () => {
+  const allowlist = ["evil-phish.xyz"];
+  assert.equal(isExactHostInList("evil-phish.xyz", allowlist), true);
+  assert.equal(isExactHostInList("sub.evil-phish.xyz", allowlist), false);
+});
+
+test("security score evaluates header quality and 0-cookie baseline", () => {
+  const strongHeaders = {
+    "content-security-policy": "default-src 'self'",
+    "strict-transport-security": "max-age=31536000; includeSubDomains",
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "permissions-policy": "geolocation=()"
+  };
+  const weakHeaders = {
+    "content-security-policy": "default-src * 'unsafe-inline'",
+    "strict-transport-security": "max-age=60",
+    "x-frame-options": "",
+    "x-content-type-options": "invalid"
+  };
+
+  const strongScore = calculateSecurityScore(true, strongHeaders, [], [], []);
+  const weakScore = calculateSecurityScore(true, weakHeaders, [], [], []);
+  // 30 (HTTPS) + 40 (strong headers) + 15 (neutral 0-cookie baseline) = 85
+  assert.equal(strongScore, 85);
+  assert.ok(weakScore < strongScore);
 });

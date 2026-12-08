@@ -1,6 +1,6 @@
 importScripts("threat.js");
 
-const { assessUrlThreat, shouldBlockNavigation, isDomainInList, cookieMatchesHost } = self.ThreatEngine;
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost } = self.ThreatEngine;
 
 const SECURITY_HEADERS = [
   "content-security-policy",
@@ -156,7 +156,7 @@ async function isSessionAllowlisted(hostname) {
   if (!chrome.storage || !chrome.storage.session) return false;
   try {
     const res = await chrome.storage.session.get({ sessionAllowlist: [] });
-    return isDomainInList(hostname, res.sessionAllowlist || []);
+    return isExactHostInList(hostname, res.sessionAllowlist || []);
   } catch (_) {
     return false;
   }
