@@ -1,6 +1,6 @@
 importScripts("threat.js");
 
-const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules, upsertLruHost } = self.ThreatEngine;
+const { assessUrlThreat, shouldBlockNavigation, isDomainInList, isExactHostInList, cookieMatchesHost, buildDynamicDnrRules, verifyDnrRulesMatch, upsertLruHost } = self.ThreatEngine;
 
 const SECURITY_HEADERS = [
   "content-security-policy",
@@ -58,35 +58,66 @@ const TRACKER_DOMAINS = [
 
 let eventLogQueue = Promise.resolve();
 let dnrSyncQueue = Promise.resolve();
+let tempBlockQueue = Promise.resolve();
 
 async function getTempBlockedHosts() {
   if (!chrome.storage || !chrome.storage.session) return [];
   try {
     const res = await chrome.storage.session.get({ sessionTempBlockedHosts: [] });
     return Array.isArray(res.sessionTempBlockedHosts) ? res.sessionTempBlockedHosts : [];
-  } catch (_) {
+  } catch (err) {
+    await logSecurityEvent("high", "STORAGE_ERROR", "-", `Failed to read session storage: ${err && err.message ? err.message : "unknown"}`);
     return [];
   }
 }
 
-async function addTempBlockedHost(host) {
-  if (!chrome.storage || !chrome.storage.session || !host) return;
-  try {
-    const list = await getTempBlockedHosts();
-    const next = upsertLruHost(list, host);
-    await chrome.storage.session.set({ sessionTempBlockedHosts: next });
-  } catch (err) {
-    await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to store temporary block: ${err && err.message ? err.message : "unknown"}`);
+async function writeSessionWithRetry(obj, maxAttempts = 2) {
+  if (!chrome.storage || !chrome.storage.session) {
+    return { ok: false, error: "chrome.storage.session unavailable" };
   }
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await chrome.storage.session.set(obj);
+      return { ok: true, error: null };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  return {
+    ok: false,
+    error: lastErr && lastErr.message ? lastErr.message : "Session storage write failed"
+  };
 }
 
-async function removeTempBlockedHost(host) {
-  if (!chrome.storage || !chrome.storage.session || !host) return;
-  try {
+function addTempBlockedHost(host) {
+  const op = tempBlockQueue.then(async () => {
+    if (!host) return { ok: false, error: "Empty host" };
+    const list = await getTempBlockedHosts();
+    const next = upsertLruHost(list, host);
+    const res = await writeSessionWithRetry({ sessionTempBlockedHosts: next }, 2);
+    if (!res.ok) {
+      await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to store temporary block: ${res.error}`);
+    }
+    return res;
+  });
+  tempBlockQueue = op.catch(() => {});
+  return op;
+}
+
+function removeTempBlockedHost(host) {
+  const op = tempBlockQueue.then(async () => {
+    if (!host) return { ok: false, error: "Empty host" };
     const list = await getTempBlockedHosts();
     const next = list.filter((h) => h !== host.toLowerCase());
-    await chrome.storage.session.set({ sessionTempBlockedHosts: next });
-  } catch (_) {}
+    const res = await writeSessionWithRetry({ sessionTempBlockedHosts: next }, 2);
+    if (!res.ok) {
+      await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to update temporary block: ${res.error}`);
+    }
+    return res;
+  });
+  tempBlockQueue = op.catch(() => {});
+  return op;
 }
 
 async function runDnrSync() {
@@ -110,16 +141,25 @@ async function runDnrSync() {
     const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempBlocked);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-    const actual = await chrome.declarativeNetRequest.getDynamicRules();
-    const verified = actual.length === addRules.length;
+    let actual = await chrome.declarativeNetRequest.getDynamicRules();
+    let check = verifyDnrRulesMatch(addRules, actual);
+
+    // One recovery attempt if deep verification detects mismatched rules.
+    if (!check.ok) {
+      const recoveryRemoveIds = actual.map((r) => r.id);
+      await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: recoveryRemoveIds, addRules });
+      actual = await chrome.declarativeNetRequest.getDynamicRules();
+      check = verifyDnrRulesMatch(addRules, actual);
+    }
+
     const status = {
-      ok: verified,
-      error: verified ? null : `Rule count mismatch (expected ${addRules.length}, active ${actual.length}).`,
+      ok: check.ok,
+      error: check.ok ? null : check.reason,
       expectedRules: addRules.length,
       actualRules: actual.length,
       updatedAt: Date.now()
     };
-    if (!verified) {
+    if (!check.ok) {
       await logSecurityEvent("high", "DNR_ERROR", "-", status.error);
     }
     await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
@@ -371,10 +411,10 @@ async function checkAndProtectNavigation(tabId, url, previousUrl) {
   if (threat.level === "safe") return;
 
   if (shouldBlockNavigation(threat, settings.policyMode)) {
-    await logSecurityEvent(threat.level, "PHISHING_BLOCK", host, threat.reasons.join(" "));
-    // Register DNR rule so future requests/reloads to this phishing host are blocked at the network layer.
-    await addTempBlockedHost(host);
-    await syncNetworkRules();
+    const storeRes = await addTempBlockedHost(host);
+    const dnrStatus = storeRes.ok ? await syncNetworkRules() : { ok: false, error: storeRes.error };
+    const suffix = dnrStatus.ok ? "" : " (DNR rule not persisted)";
+    await logSecurityEvent(threat.level, "PHISHING_BLOCK", host, `${threat.reasons.join(" ")}${suffix}`);
 
     // Give the warning page a safe place to return to, so "Back" never re-opens the blocked URL.
     let backUrl = "";

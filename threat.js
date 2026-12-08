@@ -317,7 +317,35 @@
     if (!trimmed) return true; // empty () means disabled for all origins
     if (trimmed === "*") return true;
     const items = trimmed.split(/\s+/);
-    return items.every((tok) => tok === "self" || /^"https?:\/\/[^"\s]+"$/i.test(tok));
+    return items.every((tok) => {
+      if (tok === "self") return true;
+      if (!/^"[^"]+"$/.test(tok)) return false;
+      const rawOrigin = tok.slice(1, -1);
+      try {
+        const u = new URL(rawOrigin);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+        if (u.username || u.password) return false;
+        if (u.search || u.hash) return false;
+        // Origin must not contain a path (only optional trailing / is allowed by URL, reject explicit path).
+        if (u.pathname !== "/" || rawOrigin.endsWith("/")) return false;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
+  function isValidCspSourceExpr(tok) {
+    if (!tok) return false;
+    if (tok === "*" || tok === "'none'" || tok === "'self'" || tok === "'unsafe-inline'" || tok === "'unsafe-eval'" || tok === "'strict-dynamic'" || tok === "'report-sample'" || tok === "'wasm-unsafe-eval'") {
+      return true;
+    }
+    if (/^'nonce-[a-z0-9+/=_-]+'$/.test(tok)) return true;
+    if (/^'sha(256|384|512)-[a-z0-9+/=_-]+'$/.test(tok)) return true;
+    if (tok.startsWith("'")) return false; // unknown or malformed quoted keyword
+    if (/^[a-z][a-z0-9+.-]*:$/.test(tok)) return true; // scheme-source e.g. https:, data:
+    if (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/.test(tok)) return true;
+    return false;
   }
 
   function validateSecurityHeader(key, rawValue) {
@@ -327,11 +355,16 @@
 
     if (lowerKey === "content-security-policy") {
       if (!hasHeader) return { status: "missing", points: 0, maxPoints: 12, note: "Header missing" };
-      if (!val) return { status: "weak", points: 0, maxPoints: 12, note: "Empty CSP header" };
+      if (!val) return { status: "invalid", points: 0, maxPoints: 12, note: "Empty CSP header" };
       const dirs = parseCspDirectives(val);
       const dirNames = Object.keys(dirs);
       if (dirNames.length === 0) {
-        return { status: "weak", points: 0, maxPoints: 12, note: "Malformed CSP header" };
+        return { status: "invalid", points: 0, maxPoints: 12, note: "Malformed CSP header" };
+      }
+      for (const dName of dirNames) {
+        if (!dirs[dName].every(isValidCspSourceExpr)) {
+          return { status: "invalid", points: 0, maxPoints: 12, note: `Malformed source expression in ${dName}` };
+        }
       }
       const execDirs = dirs["script-src"] || dirs["default-src"];
       if (!execDirs || execDirs.length === 0) {
@@ -521,6 +554,48 @@
     return addRules;
   }
 
+  function verifyDnrRulesMatch(expectedRules, actualRules) {
+    const exp = Array.isArray(expectedRules) ? expectedRules : [];
+    const act = Array.isArray(actualRules) ? actualRules : [];
+    if (exp.length !== act.length) {
+      return { ok: false, reason: `Rule count mismatch (expected ${exp.length}, active ${act.length}).` };
+    }
+
+    const actById = new Map(act.map((r) => [r.id, r]));
+    const normArr = (a) => (Array.isArray(a) ? [...a].sort().join(",") : "");
+
+    for (const e of exp) {
+      const a = actById.get(e.id);
+      if (!a) return { ok: false, reason: `Missing rule id ${e.id}.` };
+      if (a.priority !== e.priority) {
+        return { ok: false, reason: `Priority mismatch on rule ${e.id}.` };
+      }
+      const eAction = e.action || {};
+      const aAction = a.action || {};
+      if (eAction.type !== aAction.type) {
+        return { ok: false, reason: `Action type mismatch on rule ${e.id}.` };
+      }
+      if ((eAction.redirect && eAction.redirect.extensionPath) !== (aAction.redirect && aAction.redirect.extensionPath)) {
+        return { ok: false, reason: `Redirect target mismatch on rule ${e.id}.` };
+      }
+      const eCond = e.condition || {};
+      const aCond = a.condition || {};
+      if ((eCond.urlFilter || "") !== (aCond.urlFilter || "")) {
+        return { ok: false, reason: `urlFilter mismatch on rule ${e.id}.` };
+      }
+      if (normArr(eCond.resourceTypes) !== normArr(aCond.resourceTypes)) {
+        return { ok: false, reason: `resourceTypes mismatch on rule ${e.id}.` };
+      }
+      if (normArr(eCond.initiatorDomains) !== normArr(aCond.initiatorDomains)) {
+        return { ok: false, reason: `initiatorDomains mismatch on rule ${e.id}.` };
+      }
+      if (normArr(eCond.requestDomains) !== normArr(aCond.requestDomains)) {
+        return { ok: false, reason: `requestDomains mismatch on rule ${e.id}.` };
+      }
+    }
+    return { ok: true, reason: null };
+  }
+
   const api = {
     OFFICIAL_BRAND_DOMAINS,
     MAX_TEMP_BLOCKED_HOSTS,
@@ -534,7 +609,8 @@
     cookieMatchesHost,
     validateSecurityHeader,
     calculateSecurityScore,
-    buildDynamicDnrRules
+    buildDynamicDnrRules,
+    verifyDnrRulesMatch
   };
 
   if (typeof module !== "undefined" && module.exports) {

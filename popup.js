@@ -624,6 +624,8 @@ function renderHeaders(headerMap) {
     state.className = `header-state ${check.status === "strong" ? "ok" : "missing"}`;
     if (check.status === "strong") {
       state.textContent = currentLang === "en" ? "Strong" : "Kuat";
+    } else if (check.status === "invalid") {
+      state.textContent = currentLang === "en" ? "Invalid" : "Tidak Valid";
     } else if (check.status === "weak") {
       state.textContent = currentLang === "en" ? "Weak" : "Lemah";
     } else {

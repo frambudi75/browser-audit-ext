@@ -10,7 +10,8 @@ const {
   isExactHostInList,
   validateSecurityHeader,
   calculateSecurityScore,
-  buildDynamicDnrRules
+  buildDynamicDnrRules,
+  verifyDnrRulesMatch
 } = require("../threat.js");
 
 const balanced = { policyMode: "balanced", whitelistDomains: [], customBlocklist: [] };
@@ -301,7 +302,7 @@ test("CSP parser handles duplicate directives, nonces, hashes, and malformed inp
   assert.equal(withHash.status, "strong");
 
   // Malformed CSP
-  assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").status, "weak");
+  assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").status, "invalid");
   assert.equal(validateSecurityHeader("content-security-policy", ";;; !!!").points, 0);
 });
 
@@ -401,4 +402,134 @@ test("DNR sync serialization and storage failure handling with mocked chrome API
 
   failStorageWrite = true;
   await assert.doesNotReject(() => sandbox.addTempBlockedHost("new-phish.xyz"));
+});
+
+test("CSP rejects malformed source expressions and Permissions-Policy rejects origins with path/query/hash", () => {
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'nonce-'").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'bogus'").status, "invalid");
+  assert.equal(validateSecurityHeader("content-security-policy", "script-src 'self").status, "invalid");
+
+  assert.equal(validateSecurityHeader("permissions-policy", 'camera=("https://app.example.com")').status, "strong");
+  assert.equal(validateSecurityHeader("permissions-policy", 'camera=("https://app.example.com/path")').status, "weak");
+  assert.equal(validateSecurityHeader("permissions-policy", 'camera=("https://app.example.com?q=1")').status, "weak");
+  assert.equal(validateSecurityHeader("permissions-policy", 'camera=("https://app.example.com#frag")').status, "weak");
+  assert.equal(validateSecurityHeader("permissions-policy", 'camera=("https://user@app.example.com")').status, "weak");
+});
+
+test("deep DNR rule verification detects priority, resourceTypes, and action mismatches", () => {
+  const expected = buildDynamicDnrRules({ customBlocklist: ["evil.xyz"] }, [], []);
+  assert.equal(verifyDnrRulesMatch(expected, expected).ok, true);
+
+  const wrongPriority = JSON.parse(JSON.stringify(expected));
+  wrongPriority[0].priority = 1;
+  assert.equal(verifyDnrRulesMatch(expected, wrongPriority).ok, false);
+
+  const wrongTypes = JSON.parse(JSON.stringify(expected));
+  wrongTypes[0].condition.resourceTypes = ["script"];
+  assert.equal(verifyDnrRulesMatch(expected, wrongTypes).ok, false);
+});
+
+test("concurrent add/remove temp blocklist has no lost updates and DNR recovers on mismatch", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let dynamicRules = [];
+  let dropOnce = true;
+  let sessionStore = { sessionTempBlockedHosts: [] };
+  let localStore = {
+    policyMode: "strict",
+    networkBlockerEnabled: true,
+    whitelistDomains: [],
+    customBlocklist: ["perm-bad.xyz"],
+    securityEvents: []
+  };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => {
+          localStore = { ...localStore, ...obj };
+        }
+      },
+      session: {
+        get: async (defaults) => ({ ...defaults, ...sessionStore }),
+        set: async (obj) => {
+          // Simulate async delay so concurrent updates would race without tempBlockQueue
+          await new Promise((r) => setTimeout(r, 5));
+          sessionStore = { ...sessionStore, ...obj };
+        },
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => dynamicRules,
+      updateDynamicRules: async ({ removeRuleIds, addRules }) => {
+        const removeSet = new Set(removeRuleIds || []);
+        let next = dynamicRules.filter((r) => !removeSet.has(r.id)).concat(addRules || []);
+        if (dropOnce && next.length > 0) {
+          dropOnce = false;
+          next = next.slice(0, next.length - 1); // simulate partial apply triggering recovery
+        }
+        dynamicRules = next;
+      }
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  // Fire 5 concurrent adds and 1 remove: all 4 remaining hosts must be preserved.
+  await Promise.all([
+    sandbox.addTempBlockedHost("a.xyz"),
+    sandbox.addTempBlockedHost("b.xyz"),
+    sandbox.addTempBlockedHost("c.xyz"),
+    sandbox.removeTempBlockedHost("b.xyz"),
+    sandbox.addTempBlockedHost("d.xyz")
+  ]);
+
+  assert.deepEqual(sessionStore.sessionTempBlockedHosts.sort(), ["a.xyz", "c.xyz", "d.xyz"]);
+
+  // DNR sync encounters partial apply on first write and recovers cleanly on second pass.
+  const status = await sandbox.syncNetworkRules();
+  assert.equal(status.ok, true);
+  assert.equal(status.actualRules, status.expectedRules);
 });
