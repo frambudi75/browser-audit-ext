@@ -1,11 +1,16 @@
 document.addEventListener("DOMContentLoaded", () => {
   const params = new URLSearchParams(window.location.search);
   const target = params.get("target") || "";
-  const reason = params.get("reason") || "Suspicious URL or domain pattern detected.";
+  const reason = params.get("reason") || (target ? "Suspicious URL or domain pattern detected." : "Blocked at the network layer by your custom blocklist.");
   const backUrl = params.get("back") || "";
 
-  document.getElementById("warnTarget").textContent = target || "-";
+  document.getElementById("warnTarget").textContent = target || "Custom Blocklist Rule";
   document.getElementById("warnReason").textContent = reason;
+
+  const proceedBtn = document.getElementById("btnProceed");
+  if (!target || !/^https?:\/\//i.test(target)) {
+    proceedBtn.hidden = true;
+  }
 
   document.getElementById("btnBack").addEventListener("click", () => {
     if (backUrl && /^https?:\/\//i.test(backUrl)) {

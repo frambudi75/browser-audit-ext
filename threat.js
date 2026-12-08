@@ -2,7 +2,7 @@
 // runs in the service worker (via importScripts) and in Node unit tests.
 (function (root) {
   const OFFICIAL_BRAND_DOMAINS = {
-    google: ["google.com", "google.co.id", "googleapis.com", "gstatic.com", "youtube.com"],
+    google: ["google.com", "google.co.id", "google.co.uk", "google.de", "google.com.au", "google.co.jp", "googleapis.com", "gstatic.com", "youtube.com"],
     paypal: ["paypal.com"],
     microsoft: ["microsoft.com", "live.com", "outlook.com", "office.com", "microsoftonline.com"],
     apple: ["apple.com", "icloud.com"],
@@ -58,11 +58,22 @@
 
   function isPrivateOrLocalHost(host) {
     const h = (host || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (!h) return false;
     if (h === "localhost" || h === "::1" || h.endsWith(".localhost")) return true;
+    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:192.168.1.1)
+    if (h.startsWith("::ffff:")) {
+      return isPrivateOrLocalHost(h.slice(7));
+    }
+    // IPv6 ULA (fc00::/7 -> fc.. or fd..) and link-local (fe80::/10 -> fe80..febf)
+    if (h.includes(":")) {
+      if (/^(fc|fd)[0-9a-f]{2}:/.test(h)) return true;
+      if (/^fe[89ab][0-9a-f]:/.test(h)) return true;
+      return false;
+    }
     if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
     if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
     if (/^169\.254\./.test(h)) return true;
-    if (!h.includes(".") && !h.includes(":")) return true; // intranet single-label host
+    if (!h.includes(".")) return true; // intranet single-label host
     const tld = h.split(".").pop();
     return LOCAL_TLDS.has(tld);
   }
@@ -93,18 +104,10 @@
       .filter(Boolean);
   }
 
-  // Global brands that operate country domains (google.com.au, apple.de).
-  // Local brands (bca, bri, dana, ...) are excluded so bri.id or bca.id are not trusted by pattern.
-  const COUNTRY_VARIANT_BRANDS = new Set(["google", "paypal", "microsoft", "apple", "facebook", "instagram", "binance"]);
-
+  // Explicit curated domains only; never trust arbitrary <brand>.<2-char-tld> combinations.
   function isOfficialForBrand(host, brand) {
     const officialDomains = OFFICIAL_BRAND_DOMAINS[brand] || [];
-    if (isDomainInList(host, officialDomains)) return true;
-    if (!COUNTRY_VARIANT_BRANDS.has(brand)) return false;
-
-    const regLabels = getRegistrableDomain(host).split(".");
-    const tld = regLabels[regLabels.length - 1];
-    return regLabels[0] === brand && tld.length === 2 && !RISKY_TLDS.has(tld);
+    return isDomainInList(host, officialDomains);
   }
 
   // Finds a brand token in the host. Short brands (<= 4 letters) must match a whole token,

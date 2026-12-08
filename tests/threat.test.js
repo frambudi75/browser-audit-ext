@@ -19,6 +19,7 @@ test("legitimate sites are not flagged", () => {
     "https://www.google.com/search?q=test",
     "https://accounts.google.com/signin",
     "https://www.google.com.au/",
+    "https://www.google.co.uk/",
     "https://www.google.de/",
     "https://github.com/frambudi75/browser-audit-ext",
     "https://frambudi75.github.io/",
@@ -65,11 +66,19 @@ test("local and development hosts are ignored", () => {
     "http://192.168.5.11/admin",
     "http://bca-login.test/",
     "http://paypal-verify.localhost/",
-    "http://intranet/login"
+    "http://intranet/login",
+    "http://[fd00::1]/login",
+    "http://[fe80::1]/login",
+    "http://[::ffff:127.0.0.1]/login"
   ];
   for (const url of localUrls) {
     assert.equal(levelOf(url, strict), "safe", url);
   }
+});
+
+test("unlisted ccTLD brand domains are not blindly trusted", () => {
+  assert.equal(levelOf("https://login.paypal.co.uk/"), "high");
+  assert.equal(levelOf("https://secure-apple.io/"), "high");
 });
 
 test("local hosts still respect the custom blocklist", () => {

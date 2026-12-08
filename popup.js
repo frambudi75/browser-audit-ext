@@ -964,7 +964,8 @@ async function loadProtectionSettings() {
     phishingGuardEnabled: true,
     networkBlockerEnabled: false,
     whitelistDomains: [],
-    customBlocklist: []
+    customBlocklist: [],
+    lastDnrStatus: null
   };
   const res = await chrome.storage.local.get(defaults);
   protectionSettings = {
@@ -983,8 +984,14 @@ async function loadProtectionSettings() {
   $("togglePhishing").checked = protectionSettings.phishingGuardEnabled;
   $("labelPhishing").textContent = protectionSettings.phishingGuardEnabled ? t.on : t.off;
 
-  $("toggleNetworkBlocker").checked = protectionSettings.networkBlockerEnabled;
-  $("labelNetworkBlocker").textContent = protectionSettings.networkBlockerEnabled ? t.on : t.off;
+  const dnrFailed = res.lastDnrStatus && res.lastDnrStatus.ok === false;
+  $("toggleNetworkBlocker").checked = protectionSettings.networkBlockerEnabled && !dnrFailed;
+  $("labelNetworkBlocker").textContent = dnrFailed
+    ? "Error"
+    : (protectionSettings.networkBlockerEnabled ? t.on : t.off);
+  if (dnrFailed && res.lastDnrStatus.error) {
+    showBanner("error", `DNR Rule Error: ${res.lastDnrStatus.error}`);
+  }
 
   $("toggleAutoClean").checked = protectionSettings.autoCleanEnabled;
   $("labelAutoClean").textContent = protectionSettings.autoCleanEnabled ? t.on : t.off;
@@ -1035,7 +1042,7 @@ function renderDomainList(container, countEl, domains, storageKey, emptyMsg) {
     delBtn.addEventListener("click", async () => {
       protectionSettings[storageKey] = protectionSettings[storageKey].filter((d) => d !== domain);
       await chrome.storage.local.set({ [storageKey]: protectionSettings[storageKey] });
-      chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+      await syncDnrRulesAndNotify();
       await loadProtectionSettings();
       setStatus(`"${domain}" removed.`);
     });
@@ -1044,6 +1051,22 @@ function renderDomainList(container, countEl, domains, storageKey, emptyMsg) {
     top.appendChild(delBtn);
     card.appendChild(top);
     container.appendChild(card);
+  }
+}
+
+async function syncDnrRulesAndNotify() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" });
+    if (!resp || !resp.ok) {
+      const msg = (resp && resp.error) || "Failed to sync network rules.";
+      showBanner("error", `DNR Sync Error: ${msg}`);
+      return false;
+    }
+    hideBanner();
+    return true;
+  } catch (err) {
+    showBanner("error", `DNR Sync Error: ${err && err.message ? err.message : "Unknown error"}`);
+    return false;
   }
 }
 
@@ -1058,7 +1081,7 @@ async function addDomainToList(raw, storageKey) {
     list.push(clean);
     list.sort();
     await chrome.storage.local.set({ [storageKey]: list });
-    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+    await syncDnrRulesAndNotify();
     await loadProtectionSettings();
     setStatus(`"${clean}" added.`);
   } else {
@@ -1420,7 +1443,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       autoCleanEnabled: protectionSettings.autoCleanEnabled,
       networkBlockerEnabled: protectionSettings.networkBlockerEnabled
     });
-    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+    await syncDnrRulesAndNotify();
     await loadProtectionSettings();
     if (currentTab && currentTab.id) {
       chrome.runtime.sendMessage({ type: "REFRESH_BADGE", tabId: currentTab.id }).catch(() => {});
@@ -1442,9 +1465,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     protectionSettings.networkBlockerEnabled = enabled;
     protectionSettings.policyMode = "custom";
     await chrome.storage.local.set({ networkBlockerEnabled: enabled, policyMode: "custom" });
-    chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+    const ok = await syncDnrRulesAndNotify();
     await loadProtectionSettings();
-    setStatus(enabled ? "Network tracker blocker enabled." : "Network tracker blocker disabled.");
+    if (ok) {
+      setStatus(enabled ? "Network tracker blocker enabled." : "Network tracker blocker disabled.");
+    }
   });
 
   $("toggleAutoClean").addEventListener("change", async (e) => {
@@ -1553,7 +1578,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       };
 
       await chrome.storage.local.set(next);
-      chrome.runtime.sendMessage({ type: "SYNC_NETWORK_RULES" }).catch(() => {});
+      await syncDnrRulesAndNotify();
       await refreshAll();
       setStatus(currentLang === "en" ? "Config imported." : "Konfigurasi berhasil diimpor.");
     } catch (_) {

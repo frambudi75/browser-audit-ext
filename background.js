@@ -44,8 +44,26 @@ async function getSettings() {
   }
 }
 
+const TRACKER_DOMAINS = [
+  "google-analytics.com",
+  "googletagmanager.com",
+  "doubleclick.net",
+  "connect.facebook.net",
+  "analytics.tiktok.com",
+  "static.hotjar.com",
+  "clarity.ms",
+  "cdn.mxpnl.com"
+];
+
+let eventLogQueue = Promise.resolve();
+
 async function syncNetworkRules() {
-  if (!chrome.declarativeNetRequest) return;
+  if (!chrome.declarativeNetRequest) {
+    const status = { ok: false, error: "declarativeNetRequest API unavailable.", ruleCount: 0, updatedAt: Date.now() };
+    await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+    return status;
+  }
+
   const settings = await getSettings();
   try {
     await chrome.declarativeNetRequest.updateEnabledRulesets(
@@ -59,53 +77,79 @@ async function syncNetworkRules() {
     const addRules = [];
     let nextId = 1000;
 
-    // Allow rules on whitelisted initiator domains so tracker blocking won't break whitelisted sites.
+    // Scope whitelist allow rules strictly to tracker domains (priority 2 > static tracker 1, < customBlocklist 10).
     if (settings.networkBlockerEnabled && settings.whitelistDomains.length > 0) {
       addRules.push({
         id: nextId++,
-        priority: 10,
+        priority: 2,
         action: { type: "allow" },
         condition: {
-          initiatorDomains: settings.whitelistDomains
+          initiatorDomains: settings.whitelistDomains,
+          requestDomains: TRACKER_DOMAINS
         }
       });
     }
 
+    // Custom blocklist rules block subresources and redirect main_frame navigations before leaving the browser.
     for (const dom of settings.customBlocklist.slice(0, 100)) {
       const clean = String(dom || "").trim().toLowerCase().replace(/^\.+/, "");
       if (!clean) continue;
       addRules.push({
         id: nextId++,
-        priority: 5,
+        priority: 10,
         action: { type: "block" },
         condition: {
           urlFilter: `||${clean}^`,
           resourceTypes: ["script", "xmlhttprequest", "image", "sub_frame", "ping"]
         }
       });
+      addRules.push({
+        id: nextId++,
+        priority: 10,
+        action: {
+          type: "redirect",
+          redirect: { extensionPath: "/warning.html" }
+        },
+        condition: {
+          urlFilter: `||${clean}^`,
+          resourceTypes: ["main_frame"]
+        }
+      });
     }
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
-  } catch (_) {}
+    const status = { ok: true, error: null, ruleCount: addRules.length, updatedAt: Date.now() };
+    await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+    return status;
+  } catch (err) {
+    const errorMsg = err && err.message ? err.message : "Failed to sync declarativeNetRequest rules.";
+    const status = { ok: false, error: errorMsg, ruleCount: 0, updatedAt: Date.now() };
+    await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+    await logSecurityEvent("high", "DNR_ERROR", "-", errorMsg);
+    return status;
+  }
 }
 
-async function logSecurityEvent(level, type, domain, message) {
-  try {
-    const res = await chrome.storage.local.get({ securityEvents: [] });
-    const events = Array.isArray(res.securityEvents) ? res.securityEvents : [];
-    events.unshift({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      level,   // "critical" | "high" | "low" | "info"
-      type,    // "PHISHING_BLOCK" | "PHISHING_WARNING" | "AUTO_CLEAN"
-      domain: domain || "-",
-      message
-    });
-    if (events.length > 200) {
-      events.length = 200;
-    }
-    await chrome.storage.local.set({ securityEvents: events });
-  } catch (_) {}
+function logSecurityEvent(level, type, domain, message) {
+  eventLogQueue = eventLogQueue.then(async () => {
+    try {
+      const res = await chrome.storage.local.get({ securityEvents: [] });
+      const events = Array.isArray(res.securityEvents) ? res.securityEvents : [];
+      events.unshift({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        level,   // "critical" | "high" | "low" | "info"
+        type,    // "PHISHING_BLOCK" | "PHISHING_WARNING" | "AUTO_CLEAN" | "DNR_ERROR"
+        domain: domain || "-",
+        message
+      });
+      if (events.length > 200) {
+        events.length = 200;
+      }
+      await chrome.storage.local.set({ securityEvents: events });
+    } catch (_) {}
+  });
+  return eventLogQueue;
 }
 
 async function isSessionAllowlisted(hostname) {
@@ -360,13 +404,24 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"]
 );
 
+if (chrome.webNavigation && chrome.webNavigation.onBeforeNavigate) {
+  chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
+    if (details.frameId !== 0 || !details.url || !/^https?:\/\//i.test(details.url)) return;
+    const previousUrl = await getTabUrl(details.tabId);
+    await saveTabUrl(details.tabId, details.url);
+    await checkAndProtectNavigation(details.tabId, details.url, previousUrl);
+  });
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const newUrl = changeInfo.url || (tab && tab.url);
 
   if (changeInfo.url && /^https?:\/\//i.test(changeInfo.url)) {
     const previousUrl = await getTabUrl(tabId);
-    await saveTabUrl(tabId, changeInfo.url);
-    await checkAndProtectNavigation(tabId, changeInfo.url, previousUrl);
+    if (previousUrl !== changeInfo.url) {
+      await saveTabUrl(tabId, changeInfo.url);
+      await checkAndProtectNavigation(tabId, changeInfo.url, previousUrl);
+    }
   } else if (!changeInfo.url && newUrl && /^https?:\/\//i.test(newUrl)) {
     saveTabUrl(tabId, newUrl);
   }
@@ -427,7 +482,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === "SYNC_NETWORK_RULES") {
-    syncNetworkRules().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
+    syncNetworkRules()
+      .then((status) => sendResponse(status))
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : "Sync failed" }));
     return true;
   }
 
