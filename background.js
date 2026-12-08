@@ -61,13 +61,17 @@ let dnrSyncQueue = Promise.resolve();
 let tempBlockQueue = Promise.resolve();
 
 async function getTempBlockedHosts() {
-  if (!chrome.storage || !chrome.storage.session) return [];
+  if (!chrome.storage || !chrome.storage.session) {
+    return { ok: false, error: "chrome.storage.session unavailable", hosts: [] };
+  }
   try {
     const res = await chrome.storage.session.get({ sessionTempBlockedHosts: [] });
-    return Array.isArray(res.sessionTempBlockedHosts) ? res.sessionTempBlockedHosts : [];
+    const hosts = Array.isArray(res.sessionTempBlockedHosts) ? res.sessionTempBlockedHosts : [];
+    return { ok: true, error: null, hosts };
   } catch (err) {
-    await logSecurityEvent("high", "STORAGE_ERROR", "-", `Failed to read session storage: ${err && err.message ? err.message : "unknown"}`);
-    return [];
+    const errorMsg = err && err.message ? err.message : "unknown";
+    await logSecurityEvent("high", "STORAGE_ERROR", "-", `Failed to read session storage: ${errorMsg}`);
+    return { ok: false, error: errorMsg, hosts: [] };
   }
 }
 
@@ -93,8 +97,11 @@ async function writeSessionWithRetry(obj, maxAttempts = 2) {
 function addTempBlockedHost(host) {
   const op = tempBlockQueue.then(async () => {
     if (!host) return { ok: false, error: "Empty host" };
-    const list = await getTempBlockedHosts();
-    const next = upsertLruHost(list, host);
+    const readRes = await getTempBlockedHosts();
+    if (!readRes.ok) {
+      return { ok: false, error: `Aborted write after read failure: ${readRes.error}` };
+    }
+    const next = upsertLruHost(readRes.hosts, host);
     const res = await writeSessionWithRetry({ sessionTempBlockedHosts: next }, 2);
     if (!res.ok) {
       await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to store temporary block: ${res.error}`);
@@ -108,8 +115,11 @@ function addTempBlockedHost(host) {
 function removeTempBlockedHost(host) {
   const op = tempBlockQueue.then(async () => {
     if (!host) return { ok: false, error: "Empty host" };
-    const list = await getTempBlockedHosts();
-    const next = list.filter((h) => h !== host.toLowerCase());
+    const readRes = await getTempBlockedHosts();
+    if (!readRes.ok) {
+      return { ok: false, error: `Aborted remove after read failure: ${readRes.error}` };
+    }
+    const next = readRes.hosts.filter((h) => h !== host.toLowerCase());
     const res = await writeSessionWithRetry({ sessionTempBlockedHosts: next }, 2);
     if (!res.ok) {
       await logSecurityEvent("high", "STORAGE_ERROR", host, `Failed to update temporary block: ${res.error}`);
@@ -137,8 +147,19 @@ async function runDnrSync() {
 
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
-    const tempBlocked = await getTempBlockedHosts();
-    const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempBlocked);
+    const tempRead = await getTempBlockedHosts();
+    if (!tempRead.ok) {
+      const status = {
+        ok: false,
+        error: `Aborted DNR sync after session read failure: ${tempRead.error}`,
+        expectedRules: existing.length,
+        actualRules: existing.length,
+        updatedAt: Date.now()
+      };
+      await chrome.storage.local.set({ lastDnrStatus: status }).catch(() => {});
+      return status;
+    }
+    const addRules = buildDynamicDnrRules(settings, TRACKER_DOMAINS, tempRead.hosts);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
     let actual = await chrome.declarativeNetRequest.getDynamicRules();

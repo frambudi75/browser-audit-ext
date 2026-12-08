@@ -533,3 +533,117 @@ test("concurrent add/remove temp blocklist has no lost updates and DNR recovers 
   assert.equal(status.ok, true);
   assert.equal(status.actualRules, status.expectedRules);
 });
+
+test("CSP semantics reject mixed 'none' and wildcard schemes, and preserve nonce case", () => {
+  // object-src 'none' mixed with another origin must not earn full 12-pt bonus
+  const mixedObject = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'self'; object-src 'none' https://cdn.example.com; frame-ancestors 'none'; base-uri 'self'"
+  );
+  assert.equal(mixedObject.points, 10);
+
+  // frame-ancestors with bare scheme https: must not earn full bonus
+  const bareSchemeFrame = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'self'; object-src 'none'; frame-ancestors https:; base-uri 'self'"
+  );
+  assert.equal(bareSchemeFrame.points, 10);
+
+  // Case-sensitive nonce works
+  const mixedCaseNonce = validateSecurityHeader(
+    "content-security-policy",
+    "script-src 'nonce-AbCdEf123==' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+  );
+  assert.equal(mixedCaseNonce.status, "strong");
+  assert.equal(mixedCaseNonce.points, 12);
+});
+
+test("canonical DNR verifier detects excludedResourceTypes and other condition fields", () => {
+  const expected = buildDynamicDnrRules({ customBlocklist: ["evil.xyz"] }, [], []);
+  const extraCond = JSON.parse(JSON.stringify(expected));
+  extraCond[0].condition.excludedResourceTypes = ["font"];
+  assert.equal(verifyDnrRulesMatch(expected, extraCond).ok, false);
+
+  const extraBool = JSON.parse(JSON.stringify(expected));
+  extraBool[0].condition.isUrlFilterCaseSensitive = false;
+  assert.equal(verifyDnrRulesMatch(expected, extraBool).ok, false);
+});
+
+test("storage read failure aborts temp blocklist write without wiping existing hosts", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const threatEngine = require("../threat.js");
+
+  let writeAttempted = false;
+  let sessionStore = { sessionTempBlockedHosts: ["existing-bad.xyz"] };
+  let localStore = { policyMode: "strict", customBlocklist: [], securityEvents: [] };
+
+  const chromeMock = {
+    runtime: {
+      getURL: (p) => `chrome-extension://testid/${p}`,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: () => {} }
+    },
+    storage: {
+      local: {
+        get: async (defaults) => ({ ...defaults, ...localStore }),
+        set: async (obj) => { localStore = { ...localStore, ...obj }; }
+      },
+      session: {
+        get: async () => { throw new Error("Session storage read error"); },
+        set: async (obj) => {
+          writeAttempted = true;
+          sessionStore = { ...sessionStore, ...obj };
+        },
+        remove: async () => {}
+      }
+    },
+    declarativeNetRequest: {
+      updateEnabledRulesets: async () => {},
+      getDynamicRules: async () => [],
+      updateDynamicRules: async () => {}
+    },
+    webRequest: { onHeadersReceived: { addListener: () => {} } },
+    webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+    tabs: {
+      onUpdated: { addListener: () => {} },
+      onActivated: { addListener: () => {} },
+      onRemoved: { addListener: () => {} },
+      query: async () => [],
+      update: async () => {}
+    },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    cookies: { getAll: async () => [], remove: async () => {} }
+  };
+
+  const sandbox = {
+    self: { ThreatEngine: threatEngine },
+    importScripts: () => {},
+    chrome: chromeMock,
+    URL,
+    URLSearchParams,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Array,
+    String,
+    Boolean,
+    Object
+  };
+  sandbox.self.ThreatEngine = threatEngine;
+
+  const bgCode = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+  vm.runInNewContext(bgCode, sandbox);
+
+  const addRes = await sandbox.addTempBlockedHost("new-bad.xyz");
+  assert.equal(addRes.ok, false);
+  assert.equal(writeAttempted, false);
+  assert.deepEqual(sessionStore.sessionTempBlockedHosts, ["existing-bad.xyz"]);
+
+  const syncRes = await sandbox.syncNetworkRules();
+  assert.equal(syncRes.ok, false);
+});

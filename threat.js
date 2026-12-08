@@ -297,6 +297,7 @@
   }
 
   // Per W3C CSP spec, the first occurrence of a duplicate directive wins.
+  // Directive names are ASCII case-insensitive; source tokens preserve case (nonces/hashes are case-sensitive).
   function parseCspDirectives(raw) {
     const map = {};
     for (const part of String(raw || "").split(";")) {
@@ -306,7 +307,7 @@
       const name = tokens[0].toLowerCase();
       if (!/^[a-z0-9-]+$/.test(name)) continue;
       if (!(name in map)) {
-        map[name] = tokens.slice(1).map((t) => t.toLowerCase());
+        map[name] = tokens.slice(1);
       }
     }
     return map;
@@ -337,15 +338,32 @@
 
   function isValidCspSourceExpr(tok) {
     if (!tok) return false;
-    if (tok === "*" || tok === "'none'" || tok === "'self'" || tok === "'unsafe-inline'" || tok === "'unsafe-eval'" || tok === "'strict-dynamic'" || tok === "'report-sample'" || tok === "'wasm-unsafe-eval'") {
+    const lower = tok.toLowerCase();
+    if (
+      lower === "*" ||
+      lower === "'none'" ||
+      lower === "'self'" ||
+      lower === "'unsafe-inline'" ||
+      lower === "'unsafe-eval'" ||
+      lower === "'strict-dynamic'" ||
+      lower === "'report-sample'" ||
+      lower === "'wasm-unsafe-eval'"
+    ) {
       return true;
     }
-    if (/^'nonce-[a-z0-9+/=_-]+'$/.test(tok)) return true;
-    if (/^'sha(256|384|512)-[a-z0-9+/=_-]+'$/.test(tok)) return true;
+    if (/^'nonce-[A-Za-z0-9+/=_-]+'$/.test(tok)) return true;
+    if (/^'sha(256|384|512)-[A-Za-z0-9+/=_-]+'$/.test(tok)) return true;
     if (tok.startsWith("'")) return false; // unknown or malformed quoted keyword
-    if (/^[a-z][a-z0-9+.-]*:$/.test(tok)) return true; // scheme-source e.g. https:, data:
-    if (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/.test(tok)) return true;
+    if (/^[a-z][a-z0-9+.-]*:$/.test(lower)) return true; // scheme-source e.g. https:, data:
+    if (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/.test(lower)) return true;
     return false;
+  }
+
+  function isHardenedFrameAncestors(tokens) {
+    if (!Array.isArray(tokens) || tokens.length === 0) return false;
+    const lowered = tokens.map((t) => t.toLowerCase());
+    if (lowered.includes("'none'")) return lowered.length === 1;
+    return lowered.every((t) => t === "'self'" || (/^(https?:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(t) && t !== "*"));
   }
 
   function validateSecurityHeader(key, rawValue) {
@@ -371,16 +389,19 @@
         return { status: "weak", points: 4, maxPoints: 12, note: "Missing or empty script-src/default-src" };
       }
       const hasNonceOrHash = execDirs.some(
-        (t) => /^'nonce-[a-z0-9+/=_-]+'$/.test(t) || /^'sha(256|384|512)-[a-z0-9+/=_-]+'$/.test(t)
+        (t) => /^'nonce-[A-Za-z0-9+/=_-]+'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/=_-]+'$/.test(t)
       );
-      const hasUnsafeInline = execDirs.includes("'unsafe-inline'") && !hasNonceOrHash;
-      const hasUnsafeEvalOrWildcard = execDirs.some((t) => t === "'unsafe-eval'" || t === "*");
+      const loweredExec = execDirs.map((t) => t.toLowerCase());
+      const hasUnsafeInline = loweredExec.includes("'unsafe-inline'") && !hasNonceOrHash;
+      const hasUnsafeEvalOrWildcard = loweredExec.some((t) => t === "'unsafe-eval'" || t === "*");
       if (hasUnsafeInline || hasUnsafeEvalOrWildcard) {
         return { status: "weak", points: 6, maxPoints: 12, note: "Allows unsafe-inline (without nonce/hash), unsafe-eval, or wildcard (*)" };
       }
-      const objectOk = Array.isArray(dirs["object-src"]) && dirs["object-src"].includes("'none'");
-      const frameOk = Array.isArray(dirs["frame-ancestors"]) && dirs["frame-ancestors"].length > 0 && !dirs["frame-ancestors"].includes("*");
-      const baseOk = Array.isArray(dirs["base-uri"]) && (dirs["base-uri"].includes("'none'") || dirs["base-uri"].includes("'self'"));
+      const objDir = dirs["object-src"];
+      const objectOk = Array.isArray(objDir) && objDir.length === 1 && objDir[0].toLowerCase() === "'none'";
+      const frameOk = isHardenedFrameAncestors(dirs["frame-ancestors"]);
+      const baseDir = dirs["base-uri"];
+      const baseOk = Array.isArray(baseDir) && baseDir.length === 1 && (baseDir[0].toLowerCase() === "'none'" || baseDir[0].toLowerCase() === "'self'");
       const bonus = objectOk && frameOk && baseOk;
       return {
         status: "strong",
@@ -554,6 +575,26 @@
     return addRules;
   }
 
+  function canonicalizeDnrValue(val) {
+    if (Array.isArray(val)) {
+      return val.map(canonicalizeDnrValue).sort((a, b) => {
+        const sa = JSON.stringify(a);
+        const sb = JSON.stringify(b);
+        return sa < sb ? -1 : sa > sb ? 1 : 0;
+      });
+    }
+    if (val && typeof val === "object") {
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        if (val[k] !== undefined) {
+          out[k] = canonicalizeDnrValue(val[k]);
+        }
+      }
+      return out;
+    }
+    return val;
+  }
+
   function verifyDnrRulesMatch(expectedRules, actualRules) {
     const exp = Array.isArray(expectedRules) ? expectedRules : [];
     const act = Array.isArray(actualRules) ? actualRules : [];
@@ -562,35 +603,11 @@
     }
 
     const actById = new Map(act.map((r) => [r.id, r]));
-    const normArr = (a) => (Array.isArray(a) ? [...a].sort().join(",") : "");
-
     for (const e of exp) {
       const a = actById.get(e.id);
       if (!a) return { ok: false, reason: `Missing rule id ${e.id}.` };
-      if (a.priority !== e.priority) {
-        return { ok: false, reason: `Priority mismatch on rule ${e.id}.` };
-      }
-      const eAction = e.action || {};
-      const aAction = a.action || {};
-      if (eAction.type !== aAction.type) {
-        return { ok: false, reason: `Action type mismatch on rule ${e.id}.` };
-      }
-      if ((eAction.redirect && eAction.redirect.extensionPath) !== (aAction.redirect && aAction.redirect.extensionPath)) {
-        return { ok: false, reason: `Redirect target mismatch on rule ${e.id}.` };
-      }
-      const eCond = e.condition || {};
-      const aCond = a.condition || {};
-      if ((eCond.urlFilter || "") !== (aCond.urlFilter || "")) {
-        return { ok: false, reason: `urlFilter mismatch on rule ${e.id}.` };
-      }
-      if (normArr(eCond.resourceTypes) !== normArr(aCond.resourceTypes)) {
-        return { ok: false, reason: `resourceTypes mismatch on rule ${e.id}.` };
-      }
-      if (normArr(eCond.initiatorDomains) !== normArr(aCond.initiatorDomains)) {
-        return { ok: false, reason: `initiatorDomains mismatch on rule ${e.id}.` };
-      }
-      if (normArr(eCond.requestDomains) !== normArr(aCond.requestDomains)) {
-        return { ok: false, reason: `requestDomains mismatch on rule ${e.id}.` };
+      if (JSON.stringify(canonicalizeDnrValue(e)) !== JSON.stringify(canonicalizeDnrValue(a))) {
+        return { ok: false, reason: `Rule ${e.id} mismatch against expected configuration.` };
       }
     }
     return { ok: true, reason: null };
